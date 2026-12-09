@@ -663,93 +663,24 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
         result.hipScabbardSword = hipSword;
     }
 
-    // --- HERO 2: TYRIS FLARE (Fitted Articulated Dark-Crimson Leather Warrior Trouser Pants!) ---
-    if (gearPreset === 'hero_tyris' && hips) {
-        const goldMat = pbr(0xf5c84c, 0.22, 0.94, 0, 0, 'gold');
-        const rubyMat = pbr(0xff1e32, 0.14, 0.25, 0xc81224, 0.85);
+    // --- HERO 2: TYRIS FLARE (Full-Armored Warrior Woman + Gleaming Damascus & Runic-Gold Dragon Broadsword!) ---
+    if (gearPreset === 'hero_tyris') {
+        const goldMat = pbr(0xf5c84c, 0.20, 0.95, 0x382000, 0.14, 'gold');
+        const rubyMat = pbr(0xff1e32, 0.14, 0.25, 0xd41424, 0.95);
+        const steelMat = pbr(0xe6f2ff, 0.14, 0.97, 0, 0, 'steel');
 
-        // Rich matte stitched dark-burgundy/charcoal warrior trouser texture
-        const tc = document.createElement('canvas');
-        tc.width = 128;
-        tc.height = 128;
-        const tctx = tc.getContext('2d');
-        tctx.fillStyle = '#3b1c22';
-        tctx.fillRect(0, 0, 128, 128);
-        // Fine diagonal twill leather weave & stitched vertical side-seam
-        tctx.strokeStyle = 'rgba(18, 6, 10, 0.35)';
-        tctx.lineWidth = 1.5;
-        for (let i = -128; i < 256; i += 8) {
-            tctx.beginPath();
-            tctx.moveTo(i, 0);
-            tctx.lineTo(i + 128, 128);
-            tctx.stroke();
-        }
-        tctx.strokeStyle = 'rgba(218, 168, 72, 0.45)';
-        tctx.setLineDash([4, 4]);
-        tctx.lineWidth = 2;
-        tctx.beginPath();
-        tctx.moveTo(64, 0);
-        tctx.lineTo(64, 128);
-        tctx.stroke();
-
-        const trouserTex = new THREE.CanvasTexture(tc);
-        trouserTex.wrapS = trouserTex.wrapT = THREE.RepeatWrapping;
-        trouserTex.repeat.set(2, 3);
-        trouserTex.colorSpace = THREE.SRGBColorSpace;
-        trouserTex.anisotropy = 8;
-
-        const trouserMat = new THREE.MeshStandardMaterial({
-            map: trouserTex,
-            roughness: 0.74,
-            metalness: 0.12,
-        });
-
-        // 1. Snug Fitted Trouser Pelvis / Waist + Sleek Forged Gold Waist Belt
-        const pelvisWrap = new THREE.Group();
-        const hipCap = new THREE.Mesh(new THREE.CylinderGeometry(0.158, 0.168, 0.20, 22), trouserMat);
-        hipCap.scale.set(1.06, 1.0, 0.84);
-        hipCap.position.y = -0.04;
-
-        const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.162, 0.165, 0.068, 24), pbr(0x4a161a, 0.62, 0.2, 0, 0, 'wood'));
-        belt.scale.set(1.06, 1.0, 0.85);
-        belt.position.y = 0.045;
-        const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.076, 0.028), goldMat);
-        buckle.position.set(0, 0.045, 0.144);
-        const buckleGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.024, 0), rubyMat);
-        buckleGem.position.set(0, 0.045, 0.162);
-        pelvisWrap.add(hipCap, belt, buckle, buckleGem);
-        mount(hips, pelvisWrap, [0, 0.01, 0], [0, 0, 0]);
-
-        // 2. Articulated Upper-Thigh Trouser Legs + Smooth Knee Caps (move 100% with UpLeg bones!)
-        for (const upBone of [lUpLeg, rUpLeg]) {
-            if (!upBone) continue;
-            const thighGrp = new THREE.Group();
-            const hipJoint = new THREE.Mesh(new THREE.SphereGeometry(0.106, 16, 12), trouserMat);
-            hipJoint.scale.set(1.02, 1.0, 0.96);
-            // Tapered fitted trouser thigh sleeve from hip (0) -> knee (+0.41 along UpLeg +Y!)
-            const thighTube = new THREE.Mesh(new THREE.CylinderGeometry(0.080, 0.108, 0.42, 18), trouserMat);
-            thighTube.position.y = 0.205;
-            const kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.081, 14, 12), trouserMat);
-            kneeCap.position.y = 0.41;
-            const kneeTrim = new THREE.Mesh(new THREE.TorusGeometry(0.080, 0.011, 8, 18), goldMat);
-            kneeTrim.rotation.x = Math.PI / 2;
-            kneeTrim.position.y = 0.37;
-            thighGrp.add(hipJoint, thighTube, kneeCap, kneeTrim);
-            mount(upBone, thighGrp, [0, 0, 0], [0, 0, 0]);
-        }
-
-        // 3. Articulated Lower-Leg / Calf Trouser Sleeves tucking cleanly into her warrior boots!
-        for (const legBone of [lLeg, rLeg]) {
-            if (!legBone) continue;
-            const calfGrp = new THREE.Group();
-            const calfTube = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.080, 0.36, 18), trouserMat);
-            calfTube.position.y = 0.175;
-            const ankleCuff = new THREE.Mesh(new THREE.TorusGeometry(0.064, 0.010, 8, 16), goldMat);
-            ankleCuff.rotation.x = Math.PI / 2;
-            ankleCuff.position.y = 0.33;
-            calfGrp.add(calfTube, ankleCuff);
-            mount(legBone, calfGrp, [0, 0, 0], [0, 0, 0]);
-        }
+        const sword = new THREE.Group();
+        const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.021, 0.24, 8), pbr(0x4a1618, 0.78, 0.16, 0, 0, 'wood'));
+        const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), goldMat);
+        pommel.position.y = -0.13;
+        const cross = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.040, 0.048), goldMat);
+        cross.position.y = 0.125;
+        const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.025, 0), rubyMat);
+        gem.position.set(0, 0.125, 0.028);
+        const blade = buildTaperedSwordBlade(0.095, 0.96, steelMat, 0);
+        blade.position.y = 0.13;
+        sword.add(hilt, pommel, cross, gem, blade);
+        mount(rHand, sword, [0.015, 0.05, 0.02], [Math.PI / 2, 0, 0]);
     }
 
     // --- HERO 1 (AX BATTLER): Natural Un-Haloed Barbarian Silhouette! ---

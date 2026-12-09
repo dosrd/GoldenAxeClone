@@ -35,8 +35,8 @@ export const HEROES = [
     {
         id: 'tyris',
         name: 'TYRIS FLARE',
-        subtitle: 'AMAZON SWORDSWOMAN  •  DRAGON FIRE MAGIC',
-        model: 'assets/models/Maria_WProp_J_J_Ong.glb', // EXCLUSIVE Hero #2 model
+        subtitle: 'ARMORED WARRIOR  •  DRAGON FIRE MAGIC',
+        model: 'assets/models/Eve_By_J.Gonzales.glb', // FULL-ARMORED EXCLUSIVE Hero #2 Warrior model!
         portrait: 'assets/textures/tyris_portrait.png',
         gearPreset: 'hero_tyris',
         selectPose: 'PoseTyris',
