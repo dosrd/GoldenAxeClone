@@ -846,17 +846,17 @@ class GoldenAxeWebGame {
 
     showOldMap(stageDef) {
         this.mode = 'OLD_MAP';
-        this.ui.oldMapTitle.textContent = `CHAPTER ${Math.ceil(stageDef.num / 2)} — ROAD TO DEATH ADDER'S CASTLE`;
+        this.ui.oldMapTitle.textContent = `EXPEDITION CHAPTER ${Math.ceil(stageDef.num / 2)} — RESCUE OF ZIKLAG`;
         this.ui.oldMapText.textContent = stageDef.oldMapBefore;
 
         const landmarks = [
-            { name: 'Wilderness', stage: 1 },
-            { name: 'Turtle Village', stage: 2 },
+            { name: 'Outskirts of Ziklag', stage: 1 },
+            { name: 'Raided Village', stage: 2 },
             { name: 'Cursed Graveyard', stage: 4 },
-            { name: 'Giant Turtle', stage: 5 },
-            { name: "Fiend's Path", stage: 7 },
-            { name: 'Great Eagle', stage: 9 },
-            { name: "Death Adder's Castle", stage: 10 },
+            { name: 'Sea Crossing', stage: 5 },
+            { name: 'Raider Fortress', stage: 7 },
+            { name: 'Sky Ridge', stage: 9 },
+            { name: "Warlord's Citadel", stage: 10 },
         ];
         this.ui.oldMapTrail.innerHTML = landmarks
             .map((lm) => {
@@ -2884,10 +2884,10 @@ class GoldenAxeWebGame {
             strength >= 180 ? 'B' :
             strength >= 80  ? 'C' : 'D';
 
-        this.ui.endTitle.textContent = victory ? 'VICTORY — PEACE RESTORED TO YURIA!' : 'DEFEATED IN BATTLE';
+        this.ui.endTitle.textContent = victory ? 'VICTORY — ZIKLAG & THE BROKEN CITIES RESTORED!' : 'EXPEDITION FALLEN IN BATTLE';
         this.ui.endSubtitle.textContent = victory
-            ? `${HEROES[this.selectedHeroIdx].name} vanquished Death Adder and rescued the Royal Family!`
-            : `Fallen on ${STAGES[this.stageIdx].title}. Rise again and reclaim the Golden Axe!`;
+            ? `${HEROES[this.selectedHeroIdx].name} led the 4 champions to shatter the ravaging horde, free the captives of Ziklag, and recover all that was lost!`
+            : `Fallen during ${STAGES[this.stageIdx].title}. Rise again — the captives of Ziklag still count on you!`;
         this.ui.endGrade.textContent = `${grade} (${strength.toFixed(1)})`;
         this.ui.endStats.innerHTML = `
             <div><span>SCORE</span><strong>${this.score.toLocaleString()}</strong></div>
@@ -2895,7 +2895,7 @@ class GoldenAxeWebGame {
             <div><span>MAGIC CAST</span><strong>${this.magicUsed}</strong></div>
             <div><span>LIVES USED</span><strong>${this.usedLives}</strong></div>
         `;
-        this.ui.endPrimaryBtn.textContent = victory ? '⚔ Play New Campaign' : '⚔ Continue Current Stage';
+        this.ui.endPrimaryBtn.textContent = victory ? '⚔ Launch New Expedition' : '⚔ Continue Current Stage';
         this.ui.endOverlay.classList.remove('hidden');
     }
 

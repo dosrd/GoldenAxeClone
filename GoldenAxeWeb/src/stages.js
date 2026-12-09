@@ -690,7 +690,7 @@ const T_FOOD = (items) => ({ key: 'thief_food', items });
 export const STAGES = [
     {
         num: 1,
-        title: 'STAGE 1: THE WILDERNESS',
+        title: 'STAGE 1: OUTSKIRTS OF ZIKLAG',
         theme: 'wilderness',
         bgm: 'wilderness',
         minX: -6,
@@ -702,8 +702,9 @@ export const STAGES = [
         sunColor: 0xffe4b8,
         ambientColor: 0x56647a,
         introDialog: [
-            'DEATH ADDER INVADED THE CASTLE AND HAS TAKEN THE KING AND PRINCESS PRISONERS.',
-            'MY GOOD FRIEND ALEX WAS ALSO KILLED IN THE BATTLE. WATCH OUT FOR DEATH ADDER\'S FLAME ARCHERS ON THE ROAD!',
+            'THE CITY OF ZIKLAG HAS BEEN TAKEN BY A RAVAGING HORDE. COUNTLESS VILLAGERS AND INNOCENTS HAVE BEEN LED AWAY CAPTIVE.',
+            'FOUR CHAMPIONS — TWO MEN AND TWO WOMEN — HAVE BEEN CHOSEN TO LEAD THIS CRITICAL COMBAT EXPEDITION AND RESTORE THE BROKEN CITIES.',
+            'ELIMINATE EVERY THREAT IN YOUR PATH, RECOVER ALL THAT WAS LOST, AND RESTORE HOPE TO ZIKLAG!',
         ],
         waves: [
             {
@@ -736,12 +737,12 @@ export const STAGES = [
         fogColor: 0x151e38,
         sunColor: 0x6082c8,
         ambientColor: 0x263254,
-        oldMapBefore: 'OUR SWORN ENEMY DEATH ADDER IS IN HIS CASTLE. WE WILL TAKE A SHORTCUT THROUGH THE TURTLE VILLAGE.',
+        oldMapBefore: 'THE RAVAGING RAIDERS HAVE DRAGGED ZIKLAG\'S CAPTIVES EAST. OUR FOUR CHAMPIONS PRESS THROUGH THE BURNING BORDER VILLAGE TO CUT OFF THEIR RETREAT.',
         waves: [{ lockX: 0, enemies: [T_POT(2)] }],
     },
     {
         num: 3,
-        title: 'STAGE 3: TURTLE VILLAGE',
+        title: 'STAGE 3: RAIDED VILLAGE OF ZIKLAG',
         theme: 'village',
         bgm: 'wilderness',
         minX: -6,
@@ -778,7 +779,7 @@ export const STAGES = [
         fogColor: 0x12162a,
         sunColor: 0x7ea2e6,
         ambientColor: 0x263252,
-        oldMapBefore: 'A VIOLENT MIDNIGHT STORM FALLS OVER THE CURSED GRAVEYARD. SKELETON LEGIONS, GROUND SPIKES, AND HELLHOUNDS BLOCK THE PATH!',
+        oldMapBefore: 'NIGHT FALLS OVER THE CURSED GRAVEYARD OUTSIDE THE BROKEN CITIES. LIGHTNING, UNDEAD LEGIONS, GROUND SPIKES, AND HELLHOUNDS BLOCK THE RESCUE COLUMN!',
         waves: [
             { lockX: 10, enemies: ['skeleton', 'skeleton', 'skeleton_axe'] },
             { lockX: 25, enemies: ['necro_houndmaster', 'skeleton'] },
@@ -811,7 +812,7 @@ export const STAGES = [
         fogColor: 0x122442,
         sunColor: 0x74a6e4,
         ambientColor: 0x243b55,
-        oldMapBefore: 'THE VILLAGE WAS ON THE BACK OF A GIANT TURTLE. THE TURTLE TAKES US SOUTH, ACROSS THE SEA.',
+        oldMapBefore: 'THE RAIDERS FLED SOUTH ACROSS THE SEA WITH THE CAPTIVE VILLAGERS. OUR EXPEDITION CROSSES THE WATERS IN HOT PURSUIT.',
         waves: [{ lockX: 0, enemies: [T_POT(3), T_FOOD(1)] }],
     },
     {
@@ -860,7 +861,7 @@ export const STAGES = [
         fogColor: 0x1e1834,
         sunColor: 0x7c70c0,
         ambientColor: 0x2a2444,
-        oldMapBefore: "WE HAVE COME IN CLOSE VICINITY OF THE CASTLE, BUT THE WAY IS PACKED BY ENEMY LINES. WE MUST DARE THE FIEND'S PATH TO REACH THE CASTLE.",
+        oldMapBefore: 'WE HAVE BREACHED THE OUTER RAIDER FORTRESS, BUT ELITE WARBANDS GUARD THE HIGH PASS. THE FOUR CHAMPIONS DARE THE FIEND\'S PATH TO REACH THE CITADEL.',
         waves: [{ lockX: 0, enemies: [T_POT(1), T_POT(1), T_FOOD(1), T_FOOD(1)] }],
     },
     {
@@ -909,15 +910,15 @@ export const STAGES = [
         fogColor: 0x161d3b,
         sunColor: 0x7a96d6,
         ambientColor: 0x262e4d,
-        oldMapBefore: "THE FIEND'S PATH WAS A GREAT EAGLE. WE ARE TAKEN ACROSS THE SKIES TO THE CASTLE. NOW THE FINAL BATTLE BEGINS.",
+        oldMapBefore: 'CROSSING THE SKY RIDGE, THE WARLORD\'S CITADEL LOOMS AHEAD. EVERY CAPTIVE OF ZIKLAG AND ALL THAT WAS LOST WAITS BEHIND THESE GATES — BEGIN THE FINAL ASSAULT!',
         waves: [{ lockX: 0, enemies: [T_POT(3), T_FOOD(1)] }],
     },
     {
         num: 10,
-        title: "STAGE 10: DEATH ADDER'S CASTLE",
+        title: "STAGE 10: THE WARLORD'S CITADEL",
         theme: 'castle',
         bgm: 'boss',
-        skyBirds: 2, // Castle Firebirds guard Death Adder's halls!
+        skyBirds: 2, // Castle Firebirds guard the Warlord's citadel!
         minX: -6,
         maxX: 92,
         roadTint: 0x7a5c5c,
@@ -941,15 +942,15 @@ export const STAGES = [
             {
                 lockX: 82,
                 bossMood: true,
-                bossBanner: 'FINAL BOSS: DEATH ADDER!',
+                bossBanner: 'FINAL BOSS: WARLORD DEATH ADDER!',
                 enemies: ['heninger_red', 'longmoan_red', 'bad_brother_red', 'death_adder'],
                 reinforcements: [['skeleton', 'skeleton_axe']],
             },
         ],
         endingDialog: [
-            'KING: TAKE MY UTMOST GRATITUDE FOR OUR RESCUE!',
-            'I THANK YOU AND YOUR COURAGE, FOR IT HAS RID US OF DEATH ADDER AND HIS HIDEOUS PLOT.',
-            'MAY YOU BE TITLED THE GRAND MASTER GUARDIANS OF THE KINGDOM! NOW PREPARE FOR A GRAND FEAST!',
+            'ELDER OF ZIKLAG: THE RAVAGING HORDE IS SHATTERED — EVERY CAPTIVE VILLAGER AND INNOCENT HAS BEEN FREED!',
+            'THE FOUR CHAMPIONS — TWO MEN AND TWO WOMEN OF UNYIELDING COURAGE — HAVE RECOVERED ALL THAT WAS LOST AND RESTORED THE BROKEN CITIES!',
+            'HOPE SHINES ONCE MORE OVER ZIKLAG. MAY THE LEGEND OF THE BATTLE AXE EXPEDITION ENDURE FOREVER!',
         ],
     },
 ];

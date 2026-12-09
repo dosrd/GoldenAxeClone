@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>GOLDEN AXE 3D — Three.js Browser Edition</title>
+    <title>BATTLE AXE 3D — Rescue of Ziklag</title>
     <link rel="stylesheet" href="style.css" />
     <script type="importmap">
         {
@@ -20,20 +20,20 @@
     <!-- Loading Screen -->
     <div id="loading-screen" class="fullscreen-overlay">
         <div class="loading-box">
-            <h1 class="game-logo">GOLDEN AXE <span>3D</span></h1>
-            <p class="loading-sub">THREE.JS PBR EDITION • ALL 10 STAGES</p>
+            <h1 class="game-logo">BATTLE AXE <span>3D</span></h1>
+            <p class="loading-sub">RESCUE OF ZIKLAG • 4 CHAMPIONS • 10 STAGES</p>
             <div class="loading-bar-track">
                 <div id="loading-bar-fill"></div>
             </div>
-            <div id="loading-label">Preparing 3D warriors...</div>
+            <div id="loading-label">Assembling the 4 Ziklag champions...</div>
         </div>
     </div>
 
     <!-- 3D Hero Select Overlay -->
     <div id="hero-select-overlay" class="hidden">
         <header class="select-header">
-            <h1 class="game-logo">GOLDEN AXE <span>3D</span></h1>
-            <p class="select-tagline">CHOOSE YOUR CHAMPION TO DEFEAT DEATH ADDER</p>
+            <h1 class="game-logo">BATTLE AXE <span>3D</span></h1>
+            <p class="select-tagline">ZIKLAG HAS FALLEN — 2 MEN &amp; 2 WOMEN CHOSEN TO RESTORE THE BROKEN CITIES</p>
         </header>
 
         <footer class="select-footer">
@@ -43,7 +43,7 @@
                     START STAGE:
                     <select id="select-stage-jump"></select>
                 </label>
-                <button id="btn-start-quest" class="gold-btn">⚔ EMBARK ON QUEST [ENTER]</button>
+                <button id="btn-start-quest" class="gold-btn">⚔ LAUNCH EXPEDITION [ENTER]</button>
             </div>
             <div class="controls-strip">
                 <span><b>CLICK 3D HERO</b> Choose</span>
@@ -125,7 +125,7 @@
     <!-- Old Map Chapter Interlude -->
     <div id="old-map-overlay" class="fullscreen-overlay hidden">
         <div class="parchment-card">
-            <h2 id="old-map-title">ROAD TO DEATH ADDER'S CASTLE</h2>
+            <h2 id="old-map-title">EXPEDITION TO RESTORE ZIKLAG</h2>
             <div id="old-map-trail" class="map-trail"></div>
             <p id="old-map-text"></p>
             <button id="btn-map-continue" class="gold-btn">MARCH ONWARD [ENTER]</button>
@@ -152,7 +152,7 @@
     <!-- Controls Modal -->
     <div id="controls-modal" class="fullscreen-overlay hidden">
         <div class="controls-card">
-            <h3>⚔ GOLDEN AXE 3D CONTROLS</h3>
+            <h3>⚔ BATTLE AXE 3D CONTROLS</h3>
             <ul>
                 <li><span>Left-Click / Drag Ground</span><b>Move Hero (Click Far or Double-Click to Sprint)</b></li>
                 <li><span>Left-Click Enemy / A (×4)</span><b>Combo Chain → Natural 3× 360° Whirlwind Cyclone!</b></li>
