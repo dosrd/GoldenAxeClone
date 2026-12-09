@@ -102,8 +102,10 @@ export class Fighter3D {
         this.bowFlameGroup = forged.bowFlameGroup;
         this.bowFlameBaseScale = 1.0;
         this.bowRig = forged.bowRig;
+        this.swordRig = forged.swordRig;
         this.leftHandBone = forged.leftHandBone;
         this.rightHandBone = forged.rightHandBone;
+        this.spine2Bone = forged.spine2Bone;
         this.backShield = forged.backShield;
         this.armShield = forged.armShield;
         this.armShieldBaseZ = this.armShield ? this.armShield.position.z : 0;
@@ -126,6 +128,28 @@ export class Fighter3D {
             mat4: new THREE.Matrix4(),
             upY: new THREE.Vector3(0, 1, 0),
         };
+        this._swordTmp = {
+            lWorld: new THREE.Vector3(),
+            rWorld: new THREE.Vector3(),
+            sWorld: new THREE.Vector3(),
+            lLoc: new THREE.Vector3(),
+            rLoc: new THREE.Vector3(),
+            sLoc: new THREE.Vector3(),
+            twoDir: new THREE.Vector3(),
+            oneDir: new THREE.Vector3(),
+            bladeY: new THREE.Vector3(),
+            refOut: new THREE.Vector3(),
+            flatZ: new THREE.Vector3(),
+            edgeX: new THREE.Vector3(),
+            rootQ: new THREE.Quaternion(),
+            rHandQ: new THREE.Quaternion(),
+            rLocalQ: new THREE.Quaternion(),
+            invRLocalQ: new THREE.Quaternion(),
+            mat4: new THREE.Matrix4(),
+            upY: new THREE.Vector3(0, 1, 0),
+        };
+        this._swordHandLocalDir = new THREE.Vector3(0, 0.35, 0.94).normalize();
+        this._swordCalibrated = false;
         this.isBlocking = false;
         this.blockRecoilTimer = 0;
         this.whirlwindDuration = 1.14;
@@ -137,6 +161,11 @@ export class Fighter3D {
         this.root.add(this.model);
         if (this.bowRig) {
             this.root.add(this.bowRig.group);
+        }
+        if (this.swordRig) {
+            const swScale = (opts.scale || 1.24) / 1.24;
+            this.swordRig.group.scale.setScalar(swScale);
+            this.root.add(this.swordRig.group);
         }
 
         // Soft ground contact shadow disc right beneath feet
@@ -204,6 +233,10 @@ export class Fighter3D {
         this.removed = false;
 
         this.playAnim('Idle', true, 1.0, 0);
+        if (this.swordRig) {
+            this.mixer.update(0);
+            this.updateSwordAlignment();
+        }
     }
 
     playAnim(name, loop = true, speed = 1.0, fade = 0.10) {
@@ -413,6 +446,95 @@ export class Fighter3D {
             rig.nockedArrow.position.copy(t.nock);
             rig.nockedArrow.quaternion.copy(rig.bowStave.quaternion);
         }
+    }
+
+    /**
+     * Exact Live Two-Hand Broadsword Grip & Swing-Plane Alignment!
+     * Runs every frame so Tyris Flare & Lyra Flamebow grip their drawn broadswords cleanly
+     * with BOTH hands during Idle, Walk, Run, Slashes, & Spins — and smoothly transition to
+     * RightHand-locked carry whenever LeftHand separates (one-hand follow-through, Block, Hit)!
+     */
+    updateSwordAlignment() {
+        if (!this.swordRig || !this.leftHandBone || !this.rightHandBone) return;
+        const rig = this.swordRig;
+        if (!rig.group.visible) return;
+
+        this.root.updateMatrixWorld(true);
+        const t = this._swordTmp;
+        this.leftHandBone.getWorldPosition(t.lWorld);
+        this.rightHandBone.getWorldPosition(t.rWorld);
+        if (this.spine2Bone) {
+            this.spine2Bone.getWorldPosition(t.sWorld);
+        } else {
+            t.sWorld.set(this.pos.x, this.pos.y + 1.35, this.pos.z);
+        }
+
+        // Convert world hand & chest positions into this.root local space
+        t.lLoc.copy(t.lWorld);
+        t.rLoc.copy(t.rWorld);
+        t.sLoc.copy(t.sWorld);
+        this.root.worldToLocal(t.lLoc);
+        this.root.worldToLocal(t.rLoc);
+        this.root.worldToLocal(t.sLoc);
+
+        // Compute RightHand bone orientation in this.root local space
+        this.root.getWorldQuaternion(t.rootQ);
+        this.rightHandBone.getWorldQuaternion(t.rHandQ);
+        t.rLocalQ.copy(t.rootQ).invert().multiply(t.rHandQ);
+
+        // Measure exact hand-to-hand hilt axis (LeftHand lower grip -> RightHand upper grip)
+        t.twoDir.subVectors(t.rLoc, t.lLoc);
+        const handDist = t.twoDir.length();
+        if (handDist > 0.04) {
+            t.twoDir.divideScalar(handDist);
+        } else {
+            t.twoDir.set(0, 0.7, 0.7).normalize();
+        }
+
+        // Self-calibrate RightHand-local blade vector whenever hands are in locked 2-hand grip!
+        if (handDist >= 0.10 && handDist <= 0.34) {
+            t.invRLocalQ.copy(t.rLocalQ).invert();
+            t.oneDir.copy(t.twoDir).applyQuaternion(t.invRLocalQ).normalize();
+            if (!this._swordCalibrated) {
+                this._swordHandLocalDir.copy(t.oneDir);
+                this._swordCalibrated = true;
+            } else {
+                this._swordHandLocalDir.lerp(t.oneDir, 0.25).normalize();
+            }
+        }
+
+        // One-hand fallback direction rigidly following RightHand orientation
+        t.oneDir.copy(this._swordHandLocalDir).applyQuaternion(t.rLocalQ).normalize();
+
+        // Smoothly stay 100% locked through BOTH hands during 2-hand stances & swings,
+        // and seamlessly hand off to RightHand when LeftHand separates (Block, follow-through, Death)
+        if (handDist >= 0.06 && handDist <= 0.36) {
+            t.bladeY.copy(t.twoDir);
+        } else if (handDist > 0.36 && handDist < 0.50) {
+            const u = (handDist - 0.36) / 0.14;
+            const s = u * u * (3 - 2 * u);
+            t.bladeY.copy(t.twoDir).lerp(t.oneDir, s).normalize();
+        } else {
+            t.bladeY.copy(t.oneDir);
+        }
+
+        // Compute crisp right-handed swing-plane orientation (edgeX = cutting edge/crossguard, bladeY = blade, flatZ = wide steel face)
+        t.refOut.subVectors(t.rLoc, t.sLoc);
+        if (t.refOut.lengthSq() < 0.002) t.refOut.set(0, 0, 1);
+        else t.refOut.normalize();
+
+        t.flatZ.crossVectors(t.bladeY, t.refOut);
+        if (t.flatZ.lengthSq() < 0.002) {
+            t.flatZ.crossVectors(t.bladeY, t.upY);
+            if (t.flatZ.lengthSq() < 0.002) t.flatZ.set(1, 0, 0);
+        }
+        t.flatZ.normalize();
+        t.edgeX.crossVectors(t.bladeY, t.flatZ).normalize();
+
+        t.mat4.makeBasis(t.edgeX, t.bladeY, t.flatZ);
+        rig.group.quaternion.setFromRotationMatrix(t.mat4);
+        // Lock upper grip snug inside RightHand palm (just below winged gold crossguard)
+        rig.group.position.copy(t.rLoc).addScaledVector(t.bladeY, 0.025);
     }
 
     /**
@@ -635,6 +757,10 @@ export class Fighter3D {
         // Keep archer bow, taut V-string, & nocked arrow locked dead-on between LeftHand & RightHand!
         if (this.bowRig) {
             this.updateBowAlignment(false);
+        }
+        // Keep two-handed broadsword locked dead-straight through BOTH hands in battle!
+        if (this.swordRig) {
+            this.updateSwordAlignment();
         }
 
         if (this.role === 'thief' && this.state !== 'RUN_AWAY' && this.state !== 'HIT') {

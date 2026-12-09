@@ -1500,6 +1500,7 @@ class GoldenAxeWebGame {
             const targetYaw = active ? baseYaw + Math.sin(t * 0.9) * 0.26 : baseYaw;
             f.root.rotation.y += (targetYaw - f.root.rotation.y) * Math.min(1, dt * 6);
             if (f.bowRig) f.updateBowAlignment(true);
+            if (f.swordRig) f.updateSwordAlignment();
         });
     }
 

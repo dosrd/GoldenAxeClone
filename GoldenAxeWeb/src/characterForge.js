@@ -535,9 +535,146 @@ function buildAlignedBowRig(preset) {
 }
 
 /**
+ * Sculpted, slim tapered medieval leather & engraved-gold hip scabbard.
+ * Local origin (0, 0, 0) is the scabbard throat mouth at the waist belt;
+ * +Y runs down toward the tapered chape finial tip (compact knee-height proportion).
+ */
+function buildTaperedScabbard(leatherMat, goldMat, width = 0.054, length = 0.54) {
+    const g = new THREE.Group();
+
+    // Contoured flattened-oval tapered sheath body (ZERO bulky rectangular plank!)
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(1, 0.54, length, 10), leatherMat);
+    body.scale.set(width * 0.52, 1, width * 0.24);
+    body.position.y = length * 0.5;
+    g.add(body);
+
+    // Engraved gold throat locket collar at belt level
+    const locket = new THREE.Mesh(new THREE.CylinderGeometry(1, 0.94, 0.068, 10), goldMat);
+    locket.scale.set(width * 0.58, 1, width * 0.30);
+    locket.position.y = 0.034;
+    g.add(locket);
+
+    // Mid-suspension gold strap band + belt ring
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(1, 0.92, 0.032, 10), goldMat);
+    band.scale.set(width * 0.48, 1, width * 0.25);
+    band.position.y = length * 0.38;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.015, 0.004, 6, 12), goldMat);
+    ring.position.set(0, length * 0.38, width * 0.26);
+    g.add(band, ring);
+
+    // Tapered gold chape tip finial (apex along +Y)
+    const chape = new THREE.Mesh(new THREE.ConeGeometry(1, 0.092, 8), goldMat);
+    chape.scale.set(width * 0.28, 1, width * 0.14);
+    chape.position.y = length + 0.044;
+    g.add(chape);
+
+    return g;
+}
+
+/**
+ * Matching sheathed sword hilt & winged crossguard that sits flush against the scabbard mouth
+ * (extends along -Y out of the throat while the warrior poses with sword sheathed!).
+ */
+function buildSheathedHilt(leatherMat, goldMat, gemMat, guardWidth = 0.22, gripLen = 0.19) {
+    const g = new THREE.Group();
+
+    const crossCenter = new THREE.Mesh(new THREE.BoxGeometry(guardWidth * 0.42, 0.034, 0.038), goldMat);
+    crossCenter.position.y = -0.012;
+    g.add(crossCenter);
+
+    for (const side of [-1, 1]) {
+        const wing = new THREE.Mesh(new THREE.ConeGeometry(0.019, guardWidth * 0.34, 6), goldMat);
+        wing.rotation.z = side * -Math.PI / 2;
+        wing.position.set(side * guardWidth * 0.34, -0.010, 0);
+        g.add(wing);
+    }
+
+    for (const sz of [-1, 1]) {
+        const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.018, 0), gemMat);
+        gem.position.set(0, -0.012, sz * 0.021);
+        g.add(gem);
+    }
+
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, gripLen, 8), leatherMat);
+    grip.position.y = -0.022 - gripLen * 0.5;
+    const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.029, 0), goldMat);
+    pommel.position.y = -0.026 - gripLen;
+    g.add(grip, pommel);
+
+    return g;
+}
+
+/**
+ * Builds a world-scale Live Two-Hand Aligned Broadsword Rig (mounted on fighter root,
+ * just like `buildAlignedBowRig`!):
+ * - Local origin (0, 0, 0) sits EXACTLY in RightHand's upper grip palm!
+ * - Local -Y passes straight down through LeftHand's lower grip to the gold pommel!
+ * - Local +Y extends dead-straight along the gleaming tapered Damascus steel blade!
+ * - Local +X is the winged crossguard & razor cutting-edge plane; +Z is the wide flat blade face!
+ */
+function buildAlignedSwordRig(preset) {
+    const isLyra = preset === 'hero_lyra';
+    const group = new THREE.Group();
+
+    const goldMat = pbr(isLyra ? 0xf7cf52 : 0xf5c84c, 0.20, 0.95, 0x382000, 0.16, 'gold');
+    const gemMat = isLyra
+        ? pbr(0x38ff98, 0.14, 0.25, 0x18e070, 0.95)
+        : pbr(0xff1e32, 0.14, 0.25, 0xd41424, 0.95);
+    const steelMat = pbr(0xe8f4ff, 0.13, 0.97, 0, 0, 'steel');
+    const leatherMat = pbr(isLyra ? 0x3a2416 : 0x4c1418, 0.74, 0.16, 0, 0, 'wood');
+
+    const gripLen = isLyra ? 0.30 : 0.34;
+    const bladeW = isLyra ? 0.074 : 0.092;
+    const bladeLen = isLyra ? 0.96 : 1.14;
+    const guardW = isLyra ? 0.25 : 0.31;
+
+    // Two-handed wrapped leather grip spanning BOTH RightHand (y = 0) and LeftHand (y = -0.22..-0.27)!
+    const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.021, gripLen, 10), leatherMat);
+    hilt.position.y = 0.045 - gripLen * 0.5;
+    const gripRing = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.006, 6, 12), goldMat);
+    gripRing.rotation.x = Math.PI / 2;
+    gripRing.position.y = 0.045 - gripLen * 0.5;
+    const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), goldMat);
+    pommel.position.y = 0.045 - gripLen - 0.018;
+    group.add(hilt, gripRing, pommel);
+
+    // Sculpted Winged Runic-Gold Crossguard right above RightHand (y = +0.055)
+    const guardCore = new THREE.Mesh(new THREE.BoxGeometry(guardW * 0.38, 0.044, 0.046), goldMat);
+    guardCore.position.y = 0.055;
+    group.add(guardCore);
+    for (const side of [-1, 1]) {
+        const wing = new THREE.Mesh(new THREE.ConeGeometry(0.024, guardW * 0.36, 6), goldMat);
+        wing.rotation.z = side * -1.46; // Subtle heroic forward sweep toward the blade!
+        wing.position.set(side * guardW * 0.34, 0.064, 0);
+        group.add(wing);
+    }
+    for (const sz of [-1, 1]) {
+        const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.024, 0), gemMat);
+        gem.position.set(0, 0.055, sz * 0.026);
+        group.add(gem);
+    }
+
+    // Gleaming Forged Damascus Steel Tapered Broadsword Blade + Golden Fuller Spine
+    const blade = buildTaperedSwordBlade(bladeW, bladeLen, steelMat, isLyra ? 0.035 : 0);
+    blade.position.y = 0.062;
+    const fuller = new THREE.Mesh(new THREE.BoxGeometry(0.018, bladeLen * 0.30, 0.026), goldMat);
+    fuller.position.y = 0.062 + bladeLen * 0.16;
+    group.add(blade, fuller);
+
+    group.traverse((c) => {
+        if (c.isMesh) {
+            c.castShadow = true;
+            c.receiveShadow = true;
+        }
+    });
+
+    return { group, bladeLen };
+}
+
+/**
  * Attaches bespoke sculpted 3D gear to a fighter's skeleton based on `gearPreset`.
- * Returns `{ bowFlameGroup, backShield, armShield }` so heroes wear their shield
- * strapped on their back and whip it onto their left forearm while BLOCKING!
+ * Returns `{ bowFlameGroup, backShield, armShield, bowRig, swordRig, ... }` so heroes
+ * wear fitted shoulder shields, compact hip scabbards, and live two-hand aligned weapons!
  */
 export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050) {
     const result = {
@@ -546,10 +683,12 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
         armShield: null,
         heroBow: null,
         bowRig: null,
+        swordRig: null,
         heroSword: null,
         hipScabbardSword: null,
         leftHandBone: null,
         rightHandBone: null,
+        spine2Bone: null,
     };
     if (!gearPreset) return result;
 
@@ -568,6 +707,7 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
     const lForearm = bones.get('leftforearm') || lHand;
     result.leftHandBone = lHand || null;
     result.rightHandBone = rHand || null;
+    result.spine2Bone = spine2 || null;
 
     const mount = (bone, group, offset = [0, 0, 0], rot = [0, 0, 0]) => {
         if (!bone) return;
@@ -583,22 +723,24 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
         bone.add(group);
     };
 
-    // --- PLAYABLE HERO SHIELDS (Oval shield strapped on back -> front guard face when blocking!) ---
+    // --- PLAYABLE HERO SHIELDS (Fitted shoulder-blade back shield -> front guard shield when blocking!) ---
     if (gearPreset === 'hero_ax' || gearPreset === 'hero_tyris' || gearPreset === 'hero_gilius' || gearPreset === 'hero_lyra') {
         const backShield = buildHeroShieldMesh(gearPreset);
-        // Strapped flat across upper back with natural slight diagonal carry angle, oval face outward (-Z)
-        mount(spine2, backShield, [0.0, 0.05, -0.23], [0.06, Math.PI, -0.16]);
+        // Strapped compact & snug across the shoulder blades (never towering behind the head!)
+        mount(spine2, backShield, [0.0, -0.16, -0.145], [0.05, Math.PI, -0.14]);
+        backShield.scale.multiplyScalar(0.60);
         result.backShield = backShield;
 
         const armShield = buildHeroShieldMesh(gearPreset);
         // Mounted on spine2 right in front of the raised left arm so the vertical OVAL face
         // ALWAYS points cleanly straight forward (+Z) toward incoming front strikes & arrows!
-        mount(spine2, armShield, [0.16, 0.04, 0.44], [-0.07, 0.10, 0.04]);
+        mount(spine2, armShield, [0.16, -0.02, 0.39], [-0.06, 0.10, 0.04]);
+        armShield.scale.multiplyScalar(0.76);
         armShield.visible = false;
         result.armShield = armShield;
     }
 
-    // --- HERO 4: LYRA FLAMEBOW (Sculpted Emerald-Gold Elven Recurve Longbow + Feathered Back Quiver — ZERO Halo!) ---
+    // --- HERO 4: LYRA FLAMEBOW (Sculpted Emerald-Gold Elven Recurve Longbow + Feathered Back Quiver + Close-Range Elven Sword!) ---
     if (gearPreset === 'hero_lyra') {
         const cloak = new THREE.Group();
         const cloth = new THREE.Mesh(
@@ -635,37 +777,25 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
         result.bowRig = bowRig;
         result.heroBow = bowRig.group;
 
-        // Gleaming Damascus Steel & Engraved-Gold Elven Ranger Sword (drawn in Right Hand for close-range combat!)
-        const goldTipMat = pbr(0xf7cf52, 0.20, 0.95, 0x382000, 0.15, 'gold');
-        const makeElvenSword = () => {
-            const sw = new THREE.Group();
-            const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.019, 0.22, 8), pbr(0x3a2416, 0.78, 0.14, 0, 0, 'wood'));
-            const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.032, 0), goldTipMat);
-            pommel.position.y = -0.12;
-            const guard = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.032, 0.042), goldTipMat);
-            guard.position.y = 0.11;
-            const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.022, 0), pbr(0x38ff98, 0.14, 0.25, 0x18e070, 0.95));
-            gem.position.set(0, 0.11, 0.022);
-            const blade = buildTaperedSwordBlade(0.072, 0.84, pbr(0xe4f4ff, 0.14, 0.97, 0, 0, 'steel'), 0.03);
-            blade.position.y = 0.12;
-            sw.add(hilt, pommel, guard, gem, blade);
-            return sw;
-        };
-        const handSword = makeElvenSword();
-        handSword.visible = false; // Appears automatically when fighting enemies at close range!
-        mount(rHand, handSword, [0.015, 0.05, 0.02], [Math.PI / 2, 0, 0]);
-        result.heroSword = handSword;
+        // Live Two-Hand Aligned Elven Ranger Longsword (drawn automatically in close-range combat!)
+        const swordRig = buildAlignedSwordRig('hero_lyra');
+        swordRig.group.visible = false;
+        result.swordRig = swordRig;
+        result.heroSword = swordRig.group;
 
-        // Sheathed sword at left hip when fighting at long range with her bow!
-        const hipSword = makeElvenSword();
-        const scabbard = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.86, 0.032), pbr(0x164e32, 0.72, 0.20, 0, 0, 'wood'));
-        scabbard.position.y = 0.54;
-        hipSword.add(scabbard);
-        mount(hips, hipSword, [-0.19, -0.02, -0.04], [Math.PI - 0.52, 0.15, 0.18]);
-        result.hipScabbardSword = hipSword;
+        // Sleek tapered Emerald-Leather & Gold Scabbard snug on left hip (stops neatly at knee height!)
+        const goldTipMat = pbr(0xf7cf52, 0.20, 0.95, 0x382000, 0.15, 'gold');
+        const emeraldLeatherMat = pbr(0x164e32, 0.72, 0.20, 0, 0, 'wood');
+        const emeraldGemMat = pbr(0x38ff98, 0.14, 0.25, 0x18e070, 0.95);
+        const lyraScabbard = buildTaperedScabbard(emeraldLeatherMat, goldTipMat, 0.048, 0.48);
+        mount(hips, lyraScabbard, [0.152, -0.02, 0.02], [Math.PI + 0.68, 0.0, -0.14]);
+
+        const lyraSheathedHilt = buildSheathedHilt(pbr(0x3a2416, 0.78, 0.14, 0, 0, 'wood'), goldTipMat, emeraldGemMat, 0.20, 0.18);
+        mount(hips, lyraSheathedHilt, [0.152, -0.02, 0.02], [Math.PI + 0.68, 0.0, -0.14]);
+        result.hipScabbardSword = lyraSheathedHilt;
     }
 
-    // --- HERO 2: TYRIS FLARE (Athletic Thicker Warrior Legs + Drawn Broadsword + Ornate Hip Scabbard!) ---
+    // --- HERO 2: TYRIS FLARE (Athletic Thicker Warrior Legs + Live Two-Hand Dragon Broadsword + Sleek Hip Scabbard!) ---
     if (gearPreset === 'hero_tyris') {
         // Sculpt stronger, thicker athletic warrior legs cleanly via X/Z bone cross-section scale
         for (const upBone of [lUpLeg, rUpLeg]) {
@@ -675,55 +805,23 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
             if (footBone) footBone.scale.set(0.86, 1.0, 0.86);
         }
 
-        const goldMat = pbr(0xf5c84c, 0.20, 0.95, 0x382000, 0.14, 'gold');
+        const goldMat = pbr(0xf5c84c, 0.20, 0.95, 0x382000, 0.15, 'gold');
         const rubyMat = pbr(0xff1e32, 0.14, 0.25, 0xd41424, 0.95);
-        const steelMat = pbr(0xe6f2ff, 0.14, 0.97, 0, 0, 'steel');
         const leatherMat = pbr(0x4a1618, 0.72, 0.18, 0, 0, 'wood');
 
-        const makeDragonSword = () => {
-            const sw = new THREE.Group();
-            const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.021, 0.24, 8), leatherMat);
-            const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), goldMat);
-            pommel.position.y = -0.13;
-            const cross = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.040, 0.048), goldMat);
-            cross.position.y = 0.125;
-            const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.025, 0), rubyMat);
-            gem.position.set(0, 0.125, 0.028);
-            const blade = buildTaperedSwordBlade(0.095, 0.96, steelMat, 0);
-            blade.position.y = 0.13;
-            sw.add(hilt, pommel, cross, gem, blade);
-            return sw;
-        };
+        // 1. Live Two-Hand Aligned Dragonfire Broadsword (locks straight through BOTH fists in combat!)
+        const swordRig = buildAlignedSwordRig('hero_tyris');
+        result.swordRig = swordRig;
+        result.heroSword = swordRig.group;
 
-        // 1. Drawn Broadsword in Right Hand (hidden while posing in Hall, drawn in combat & flourish!)
-        const handSword = makeDragonSword();
-        mount(rHand, handSword, [0.015, 0.05, 0.02], [Math.PI / 2, 0, 0]);
-        result.heroSword = handSword;
+        // 2. Permanent Sleek Tapered Crimson-Leather & Runic-Gold Hip Scabbard (snug on left hip, knee-height!)
+        const scabbardGroup = buildTaperedScabbard(leatherMat, goldMat, 0.054, 0.54);
+        mount(hips, scabbardGroup, [0.132, -0.02, 0.02], [Math.PI + 0.68, 0.0, -0.14]);
 
-        // 2. Permanent Ornate Crimson-Leather & Gold Hip Scabbard (always worn on left hip!)
-        const scabbardGroup = new THREE.Group();
-        const sheathBody = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.98, 0.044), leatherMat);
-        sheathBody.position.y = 0.62;
-        const throatCollar = new THREE.Mesh(new THREE.BoxGeometry(0.122, 0.09, 0.054), goldMat);
-        throatCollar.position.y = 0.17;
-        const chapeTip = new THREE.Mesh(new THREE.ConeGeometry(0.062, 0.16, 4), goldMat);
-        chapeTip.position.y = 1.15;
-        chapeTip.rotation.y = Math.PI / 4;
-        scabbardGroup.add(sheathBody, throatCollar, chapeTip);
-        mount(hips, scabbardGroup, [-0.21, -0.02, -0.02], [Math.PI - 0.48, 0.16, 0.18]);
-
-        // 3. Sheathed Sword Hilt & Crossguard sitting snugly inside her hip scabbard while posing!
-        const sheathedHilt = new THREE.Group();
-        const sHilt = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.021, 0.24, 8), leatherMat);
-        const sPommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), goldMat);
-        sPommel.position.y = -0.13;
-        const sCross = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.040, 0.048), goldMat);
-        sCross.position.y = 0.125;
-        const sGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.025, 0), rubyMat);
-        sGem.position.set(0, 0.125, 0.028);
-        sheathedHilt.add(sHilt, sPommel, sCross, sGem);
+        // 3. Matching Sheathed Sword Hilt & Winged Crossguard sitting flush in the scabbard throat while posing!
+        const sheathedHilt = buildSheathedHilt(leatherMat, goldMat, rubyMat, 0.23, 0.19);
         sheathedHilt.visible = false; // Shown whenever her sword is sheathed (e.g. posing in Hall!)
-        mount(hips, sheathedHilt, [-0.21, -0.02, -0.02], [Math.PI - 0.48, 0.16, 0.18]);
+        mount(hips, sheathedHilt, [0.132, -0.02, 0.02], [Math.PI + 0.68, 0.0, -0.14]);
         result.hipScabbardSword = sheathedHilt;
     }
 

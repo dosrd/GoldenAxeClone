@@ -51,7 +51,7 @@ export class MixamoAnimRetargeter {
             ['CivilianJog',     'assets/anims/Jog_Forward.fbx'],
             // 4 Distinct Hero Select Stance Poses in the Ancient Hall of Champions!
             ['PoseAx',          'assets/anims/Great_Sword_Idle_3.fbx'],
-            ['PoseTyris',       'assets/anims/Breathing_Idle.fbx'],
+            ['PoseTyris',       'assets/anims/Unarmed_Idle.fbx'],
             ['PoseGilius',      'assets/anims/Dwarf_Idle.fbx'],
             ['PoseLyra',        'assets/anims/Idle_Aiming.fbx'],
         ];
