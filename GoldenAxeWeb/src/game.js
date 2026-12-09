@@ -594,6 +594,9 @@ class GoldenAxeWebGame {
             f.selectBaseYaw = baseYaw;
             f.playAnim(f.selectPose, true, 1.0, 0.0);
             f.mixer.update(i * 0.35);
+            if (!f.isArcherHero && f.heroSword && f.hipScabbardSword) {
+                f.setSwordSheathed(true);
+            }
             this.selectGroup.add(f.root);
             this.selectFighters.push(f);
 
@@ -673,13 +676,16 @@ class GoldenAxeWebGame {
             f.root.position.set(xs[i], 0.24, f.pos.z);
             const poseName = f.selectPose || 'Idle';
             if (active && flourish) {
+                if (!f.isArcherHero && f.heroSword && f.hipScabbardSword) f.setSwordSheathed(false);
                 f.playAnim(f.isArcherHero ? 'BowShoot' : 'Attack1', false, 1.30, 0.08);
                 setTimeout(() => {
                     if (this.mode === 'HERO_SELECT' && this.selectedHeroIdx === i) {
+                        if (!f.isArcherHero && f.heroSword && f.hipScabbardSword) f.setSwordSheathed(true);
                         f.playAnim(poseName, true, 1.0, 0.16);
                     }
                 }, 720);
             } else {
+                if (!f.isArcherHero && f.heroSword && f.hipScabbardSword) f.setSwordSheathed(true);
                 f.playAnim(poseName, true, 1.0, 0.14);
             }
         });

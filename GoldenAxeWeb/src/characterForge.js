@@ -560,6 +560,8 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
     const rUpLeg = bones.get('rightupleg');
     const lLeg = bones.get('leftleg');
     const rLeg = bones.get('rightleg');
+    const lFoot = bones.get('leftfoot');
+    const rFoot = bones.get('rightfoot');
     const spine2 = bones.get('spine2') || bones.get('spine1');
     const rHand = bones.get('righthand');
     const lHand = bones.get('lefthand');
@@ -663,24 +665,66 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
         result.hipScabbardSword = hipSword;
     }
 
-    // --- HERO 2: TYRIS FLARE (Full-Armored Warrior Woman + Gleaming Damascus & Runic-Gold Dragon Broadsword!) ---
+    // --- HERO 2: TYRIS FLARE (Athletic Thicker Warrior Legs + Drawn Broadsword + Ornate Hip Scabbard!) ---
     if (gearPreset === 'hero_tyris') {
+        // Sculpt stronger, thicker athletic warrior legs cleanly via X/Z bone cross-section scale
+        for (const upBone of [lUpLeg, rUpLeg]) {
+            if (upBone) upBone.scale.set(1.26, 1.0, 1.26);
+        }
+        for (const footBone of [lFoot, rFoot]) {
+            if (footBone) footBone.scale.set(0.86, 1.0, 0.86);
+        }
+
         const goldMat = pbr(0xf5c84c, 0.20, 0.95, 0x382000, 0.14, 'gold');
         const rubyMat = pbr(0xff1e32, 0.14, 0.25, 0xd41424, 0.95);
         const steelMat = pbr(0xe6f2ff, 0.14, 0.97, 0, 0, 'steel');
+        const leatherMat = pbr(0x4a1618, 0.72, 0.18, 0, 0, 'wood');
 
-        const sword = new THREE.Group();
-        const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.021, 0.24, 8), pbr(0x4a1618, 0.78, 0.16, 0, 0, 'wood'));
-        const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), goldMat);
-        pommel.position.y = -0.13;
-        const cross = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.040, 0.048), goldMat);
-        cross.position.y = 0.125;
-        const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.025, 0), rubyMat);
-        gem.position.set(0, 0.125, 0.028);
-        const blade = buildTaperedSwordBlade(0.095, 0.96, steelMat, 0);
-        blade.position.y = 0.13;
-        sword.add(hilt, pommel, cross, gem, blade);
-        mount(rHand, sword, [0.015, 0.05, 0.02], [Math.PI / 2, 0, 0]);
+        const makeDragonSword = () => {
+            const sw = new THREE.Group();
+            const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.021, 0.24, 8), leatherMat);
+            const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), goldMat);
+            pommel.position.y = -0.13;
+            const cross = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.040, 0.048), goldMat);
+            cross.position.y = 0.125;
+            const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.025, 0), rubyMat);
+            gem.position.set(0, 0.125, 0.028);
+            const blade = buildTaperedSwordBlade(0.095, 0.96, steelMat, 0);
+            blade.position.y = 0.13;
+            sw.add(hilt, pommel, cross, gem, blade);
+            return sw;
+        };
+
+        // 1. Drawn Broadsword in Right Hand (hidden while posing in Hall, drawn in combat & flourish!)
+        const handSword = makeDragonSword();
+        mount(rHand, handSword, [0.015, 0.05, 0.02], [Math.PI / 2, 0, 0]);
+        result.heroSword = handSword;
+
+        // 2. Permanent Ornate Crimson-Leather & Gold Hip Scabbard (always worn on left hip!)
+        const scabbardGroup = new THREE.Group();
+        const sheathBody = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.98, 0.044), leatherMat);
+        sheathBody.position.y = 0.62;
+        const throatCollar = new THREE.Mesh(new THREE.BoxGeometry(0.122, 0.09, 0.054), goldMat);
+        throatCollar.position.y = 0.17;
+        const chapeTip = new THREE.Mesh(new THREE.ConeGeometry(0.062, 0.16, 4), goldMat);
+        chapeTip.position.y = 1.15;
+        chapeTip.rotation.y = Math.PI / 4;
+        scabbardGroup.add(sheathBody, throatCollar, chapeTip);
+        mount(hips, scabbardGroup, [-0.21, -0.02, -0.02], [Math.PI - 0.48, 0.16, 0.18]);
+
+        // 3. Sheathed Sword Hilt & Crossguard sitting snugly inside her hip scabbard while posing!
+        const sheathedHilt = new THREE.Group();
+        const sHilt = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.021, 0.24, 8), leatherMat);
+        const sPommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), goldMat);
+        sPommel.position.y = -0.13;
+        const sCross = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.040, 0.048), goldMat);
+        sCross.position.y = 0.125;
+        const sGem = new THREE.Mesh(new THREE.OctahedronGeometry(0.025, 0), rubyMat);
+        sGem.position.set(0, 0.125, 0.028);
+        sheathedHilt.add(sHilt, sPommel, sCross, sGem);
+        sheathedHilt.visible = false; // Shown whenever her sword is sheathed (e.g. posing in Hall!)
+        mount(hips, sheathedHilt, [-0.21, -0.02, -0.02], [Math.PI - 0.48, 0.16, 0.18]);
+        result.hipScabbardSword = sheathedHilt;
     }
 
     // --- HERO 1 (AX BATTLER): Natural Un-Haloed Barbarian Silhouette! ---

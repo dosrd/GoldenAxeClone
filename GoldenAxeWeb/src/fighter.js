@@ -430,6 +430,16 @@ export class Fighter3D {
     }
 
     /**
+     * Sheathes or draws a melee hero's sword cleanly into/out of their hip scabbard
+     * (e.g., Tyris Flare poses in the Hall of Champions with her sword sheathed at her hip!).
+     */
+    setSwordSheathed(sheathed) {
+        if (!this.heroSword || !this.hipScabbardSword) return;
+        this.heroSword.visible = !sheathed;
+        this.hipScabbardSword.visible = Boolean(sheathed);
+    }
+
+    /**
      * Switches Lyra Flamebow cleanly between her Elven Ranger Sword (close-range melee)
      * and her Elven Recurve Longbow (long-range arrow combat)!
      */
