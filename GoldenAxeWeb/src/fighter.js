@@ -104,6 +104,10 @@ export class Fighter3D {
         this.backShield = forged.backShield;
         this.armShield = forged.armShield;
         this.armShieldBaseZ = this.armShield ? this.armShield.position.z : 0;
+        this.heroBow = forged.heroBow;
+        this.heroSword = forged.heroSword;
+        this.hipScabbardSword = forged.hipScabbardSword;
+        this.archerMeleeMode = false;
         this.isBlocking = false;
         this.blockRecoilTimer = 0;
         this.whirlwindDuration = 1.14;
@@ -302,11 +306,27 @@ export class Fighter3D {
         this.playAnim('BlockHit', false, 1.35, 0.04);
     }
 
-    triggerAttack() {
+    /**
+     * Switches Lyra Flamebow cleanly between her Elven Ranger Sword (close-range melee)
+     * and her Elven Recurve Longbow (long-range arrow combat)!
+     */
+    setArcherCombatMode(isMelee) {
+        if (!this.isArcherHero) return;
+        this.archerMeleeMode = Boolean(isMelee);
+        if (this.heroSword) this.heroSword.visible = this.archerMeleeMode;
+        if (this.hipScabbardSword) this.hipScabbardSword.visible = !this.archerMeleeMode;
+        if (this.heroBow) this.heroBow.visible = !this.archerMeleeMode;
+    }
+
+    triggerAttack(forceMelee = false) {
         if (this.isBlocking) this.setBlocking(false);
         if (['DEAD', 'HIT', 'KNOCKDOWN', 'GET_UP', 'MAGIC'].includes(this.state)) return false;
+        const useBow = this.isArcherHero && !forceMelee;
+        if (this.isArcherHero && !['ATTACK_1', 'ATTACK_2', 'ATTACK_3', 'SPIN', 'WHIRLWIND'].includes(this.state)) {
+            this.setArcherCombatMode(Boolean(forceMelee));
+        }
         if (!this.onGround) {
-            this.startAttack('ATTACK_1', this.isArcherHero ? 'BowShoot' : 'JumpAttack', this.isArcherHero ? 0.34 : 0.42, this.isArcherHero ? 1.45 : 1.55);
+            this.startAttack('ATTACK_1', useBow ? 'BowShoot' : 'JumpAttack', useBow ? 0.34 : 0.42, useBow ? 1.45 : 1.55);
             return true;
         }
         // Natural 4-hit combo chain: Attack1 -> Attack2 -> Attack3 -> 3x 360° Whirlwind Cyclone!
@@ -315,7 +335,7 @@ export class Fighter3D {
             return false;
         }
         if (this.state === 'SPIN' || this.state === 'WHIRLWIND') return false;
-        this.startAttack('ATTACK_1', this.isArcherHero ? 'BowShoot' : 'Attack1', this.isArcherHero ? 0.34 : 0.40, this.isArcherHero ? 1.55 : 1.9);
+        this.startAttack('ATTACK_1', useBow ? 'BowShoot' : 'Attack1', useBow ? 0.34 : 0.40, useBow ? 1.55 : 1.9);
         return true;
     }
 
@@ -324,6 +344,7 @@ export class Fighter3D {
      * (1080 degrees total) that slice and blast down every enemy all around!
      */
     startWhirlwind() {
+        if (this.isArcherHero) this.setArcherCombatMode(true);
         this.state = 'WHIRLWIND';
         this.whirlwindDuration = 1.14; // 0.38s per full 360° revolution × 3 spins
         this.stateTimer = this.whirlwindDuration;
@@ -340,9 +361,10 @@ export class Fighter3D {
         this.playAnim('Spin', true, 2.25, 0.05);
     }
 
-    triggerSpin() {
+    triggerSpin(forceMelee = false) {
         if (this.isBlocking) this.setBlocking(false);
         if (['DEAD', 'HIT', 'KNOCKDOWN', 'GET_UP', 'MAGIC', 'WHIRLWIND'].includes(this.state)) return false;
+        if (this.isArcherHero) this.setArcherCombatMode(Boolean(forceMelee));
         this.startAttack('SPIN', 'Spin', 0.62, 1.65);
         return true;
     }
@@ -608,13 +630,16 @@ export class Fighter3D {
                     if (this.bowFlameGroup) this.bowFlameGroup.visible = false;
                     this.playAnim('BowShoot', false, 1.15, 0.05);
                 } else if (this.state === 'ATTACK_1' && this.comboQueued) {
-                    this.startAttack('ATTACK_2', this.isArcherHero ? 'BowShoot' : 'Attack2', this.isArcherHero ? 0.34 : 0.42, this.isArcherHero ? 1.65 : 1.9);
+                    const useBow = this.isArcherHero && !this.archerMeleeMode;
+                    this.startAttack('ATTACK_2', useBow ? 'BowShoot' : 'Attack2', useBow ? 0.34 : 0.42, useBow ? 1.65 : 1.9);
                 } else if (this.state === 'ATTACK_2' && this.comboQueued) {
-                    this.startAttack('ATTACK_3', this.isArcherHero ? 'BowShoot' : 'Attack3', this.isArcherHero ? 0.40 : 0.48, this.isArcherHero ? 1.40 : 1.78);
+                    const useBow = this.isArcherHero && !this.archerMeleeMode;
+                    this.startAttack('ATTACK_3', useBow ? 'BowShoot' : 'Attack3', useBow ? 0.40 : 0.48, useBow ? 1.40 : 1.78);
                 } else if (this.state === 'ATTACK_3' && this.comboQueued && this.role === 'player') {
                     // 4th press naturally unleashes the 3× 360° Whirlwind Blade Cyclone!
                     this.startWhirlwind();
                 } else if (this.state === 'WHIRLWIND') {
+                    if (this.isArcherHero) this.setArcherCombatMode(false);
                     this.currentYaw = this.facingRight ? YAW_RIGHT : YAW_LEFT;
                     this.root.rotation.y = this.currentYaw;
                     this.state = 'IDLE';

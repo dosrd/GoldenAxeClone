@@ -426,7 +426,14 @@ function buildHeroShieldMesh(heroPreset) {
  * strapped on their back and whip it onto their left forearm while BLOCKING!
  */
 export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050) {
-    const result = { bowFlameGroup: null, backShield: null, armShield: null };
+    const result = {
+        bowFlameGroup: null,
+        backShield: null,
+        armShield: null,
+        heroBow: null,
+        heroSword: null,
+        hipScabbardSword: null,
+    };
     if (!gearPreset) return result;
 
     const { bones, s } = findBones(modelRoot);
@@ -526,6 +533,35 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
         arrowHead.position.set(0.75, 0.04, 0.02);
         bow.add(mainArc, grip, stringMesh, arrowShaft, arrowHead);
         mount(lHand || rHand, bow, [0.02, 0.04, 0.06], [0, Math.PI / 2, 0]);
+        result.heroBow = bow;
+
+        // Gleaming Damascus Steel & Engraved-Gold Elven Ranger Sword (drawn in Right Hand for close-range combat!)
+        const makeElvenSword = () => {
+            const sw = new THREE.Group();
+            const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.019, 0.22, 8), pbr(0x3a2416, 0.78, 0.14, 0, 0, 'wood'));
+            const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.032, 0), goldTipMat);
+            pommel.position.y = -0.12;
+            const guard = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.032, 0.042), goldTipMat);
+            guard.position.y = 0.11;
+            const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.022, 0), pbr(0x38ff98, 0.14, 0.25, 0x18e070, 0.95));
+            gem.position.set(0, 0.11, 0.022);
+            const blade = buildTaperedSwordBlade(0.072, 0.84, pbr(0xe4f4ff, 0.14, 0.97, 0, 0, 'steel'), 0.03);
+            blade.position.y = 0.12;
+            sw.add(hilt, pommel, guard, gem, blade);
+            return sw;
+        };
+        const handSword = makeElvenSword();
+        handSword.visible = false; // Appears automatically when fighting enemies at close range!
+        mount(rHand, handSword, [0.015, 0.05, 0.02], [Math.PI / 2, 0, 0]);
+        result.heroSword = handSword;
+
+        // Sheathed sword at left hip when fighting at long range with her bow!
+        const hipSword = makeElvenSword();
+        const scabbard = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.86, 0.032), pbr(0x164e32, 0.72, 0.20, 0, 0, 'wood'));
+        scabbard.position.y = 0.54;
+        hipSword.add(scabbard);
+        mount(hips, hipSword, [-0.19, -0.02, -0.04], [Math.PI - 0.52, 0.15, 0.18]);
+        result.hipScabbardSword = hipSword;
     }
 
     // --- HERO 2: TYRIS FLARE (Full 360° Pleated Crimson & Engraved-Gold Amazon Warrior Skirt!) ---

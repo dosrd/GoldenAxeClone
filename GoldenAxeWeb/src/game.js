@@ -1159,15 +1159,17 @@ class GoldenAxeWebGame {
 
         if (!e.repeat) {
             if (e.code === 'KeyA' || e.code === 'KeyJ') {
-                if (this.player.triggerAttack()) {
-                    if (this.player.isArcherHero) this.sound.playBowDraw();
+                const closeMelee = this.isCloseRangeForArcher();
+                if (this.player.triggerAttack(closeMelee)) {
+                    if (this.player.isArcherHero && !closeMelee) this.sound.playBowDraw();
                     else this.sound.playSlash(false);
                 }
             } else if (e.code === 'KeyS' || e.code === 'Space' || e.code === 'KeyK') {
                 if (this.player.triggerJump()) this.sound.playUi(320);
             } else if (e.code === 'KeyF' || e.code === 'KeyU') {
-                if (this.player.triggerSpin()) {
-                    if (this.player.isArcherHero) this.sound.playBowDraw();
+                const closeMelee = this.isCloseRangeForArcher();
+                if (this.player.triggerSpin(closeMelee)) {
+                    if (this.player.isArcherHero && !closeMelee) this.sound.playBowDraw();
                     else this.sound.playSlash(true);
                 }
             } else if (e.code === 'KeyD' || e.code === 'KeyL') {
@@ -1267,13 +1269,17 @@ class GoldenAxeWebGame {
 
         if (this.mode !== 'PLAYING' || !this.player) return;
 
-        // 2. RIGHT-CLICK: 360° Spinning Heavy Attack!
+        // 2. RIGHT-CLICK: 360° Spinning Heavy Attack (Sword Spin up close, Twin Arrows at range for Archer!)
         if (e.button === 2) {
             const pt = this.pickGroundPoint();
             if (pt) this.player.facingRight = pt.x >= this.player.pos.x;
             this.mouseMoveTarget = null;
             this.mouseAttackTarget = null;
-            if (this.player.triggerSpin()) this.sound.playSlash(true);
+            const closeMelee = this.isCloseRangeForArcher();
+            if (this.player.triggerSpin(closeMelee)) {
+                if (this.player.isArcherHero && !closeMelee) this.sound.playBowDraw();
+                else this.sound.playSlash(true);
+            }
             return;
         }
 
@@ -1287,7 +1293,7 @@ class GoldenAxeWebGame {
         if (e.button !== 0) return;
         this.mouseDown = true;
 
-        // 4. LEFT-CLICK ON AN ENEMY / THIEF / DOG: Approach & melee combo (or shoot arrow from range if Archer Hero!)
+        // 4. LEFT-CLICK ON AN ENEMY / THIEF / DOG: Sword melee up close, or Bow shot from range if Archer Hero!
         const enemy = this.pickEnemyAtRay();
         if (enemy) {
             this.mouseAttackTarget = enemy;
@@ -1297,8 +1303,9 @@ class GoldenAxeWebGame {
             this.player.facingRight = dx >= 0;
             const strikeRangeX = this.player.isArcherHero ? 9.5 : 2.45;
             if (Math.abs(dx) <= strikeRangeX && dz <= 1.2) {
-                if (this.player.triggerAttack()) {
-                    if (this.player.isArcherHero) this.sound.playBowDraw();
+                const closeMelee = this.player.isArcherHero ? Math.abs(dx) <= 2.75 : true;
+                if (this.player.triggerAttack(closeMelee)) {
+                    if (this.player.isArcherHero && !closeMelee) this.sound.playBowDraw();
                     else this.sound.playSlash(false);
                 }
             } else {
@@ -2025,6 +2032,10 @@ class GoldenAxeWebGame {
     updatePlayerMovement() {
         const p = this.player;
         const locked = ['ATTACK_1', 'ATTACK_2', 'ATTACK_3', 'SPIN', 'WHIRLWIND', 'MAGIC', 'HIT', 'KNOCKDOWN', 'GET_UP', 'DEAD'].includes(p.state);
+        // Live weapon readiness for Archer Hero (Lyra): visibly holds Sword when enemies are close, Bow at range!
+        if (p.isArcherHero && !locked) {
+            p.setArcherCombatMode(this.isCloseRangeForArcher());
+        }
         if (locked) {
             // Allow gentle steering drift during the 3x 360° Whirlwind to carve through crowds!
             if (p.state === 'WHIRLWIND') {
@@ -2102,8 +2113,9 @@ class GoldenAxeWebGame {
                     p.vel.x = 0;
                     p.vel.z = 0;
                     this.mouseAttackTarget = null;
-                    if (p.triggerAttack()) {
-                        if (p.isArcherHero) this.sound.playBowDraw();
+                    const closeMelee = p.isArcherHero ? Math.abs(dx) <= 2.75 : true;
+                    if (p.triggerAttack(closeMelee)) {
+                        if (p.isArcherHero && !closeMelee) this.sound.playBowDraw();
                         else this.sound.playSlash(false);
                     }
                     return;
@@ -2443,6 +2455,29 @@ class GoldenAxeWebGame {
         }
     }
 
+    /**
+     * Checks whether any living enemy or wild dog is within close-quarters melee distance
+     * so Lyra Flamebow automatically draws her Elven Sword up close and shoots Arrows at range!
+     */
+    isCloseRangeForArcher() {
+        const p = this.player;
+        if (!p || !p.isArcherHero) return true;
+        // When airborne with Sky Firehawks overhead and no close ground foe, prefer shooting sky arrows!
+        for (const e of this.enemies) {
+            if (!e.isHittable()) continue;
+            const dx = e.pos.x - p.pos.x;
+            const dz = Math.abs(e.pos.z - p.pos.z);
+            if (Math.abs(dx) <= 2.75 && dz <= 1.35) return true;
+        }
+        for (const dog of this.wildDogs) {
+            if (!dog.isHittable()) continue;
+            const dx = dog.pos.x - p.pos.x;
+            const dz = Math.abs(dog.pos.z - p.pos.z);
+            if (Math.abs(dx) <= 2.75 && dz <= 1.35) return true;
+        }
+        return false;
+    }
+
     checkPlayerAttackHits() {
         const p = this.player;
         if (!p.isInActiveAttackWindow()) return;
@@ -2536,8 +2571,8 @@ class GoldenAxeWebGame {
 
         if (!p.slashSpawned) {
             p.slashSpawned = true;
-            if (p.isArcherHero) {
-                // Playable Archer Champion (Lyra Flamebow): loose gleaming piercing arrows!
+            if (p.isArcherHero && !p.archerMeleeMode) {
+                // Playable Archer Champion (Lyra Flamebow) at LONG RANGE: loose gleaming piercing arrows!
                 p.attackHitApplied = true;
                 this.sound.playArrowRelease();
                 const dirX = p.facingRight ? 1 : -1;
@@ -2564,7 +2599,7 @@ class GoldenAxeWebGame {
                 return;
             }
             const type = p.state === 'SPIN' ? 'spin' : p.state === 'ATTACK_3' ? 'attack3' : p.state === 'ATTACK_2' ? 'attack2' : 'attack1';
-            const col = p.state === 'SPIN' || p.state === 'ATTACK_3' ? new THREE.Color(heroDef.accentColor).getHex() : 0x8be4ff;
+            const col = p.state === 'SPIN' || p.state === 'ATTACK_3' || p.isArcherHero ? new THREE.Color(heroDef.accentColor).getHex() : 0x8be4ff;
             this.vfx.spawnSlashArc(p.pos, p.facingRight, type, col);
         }
 
