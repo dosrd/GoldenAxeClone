@@ -380,7 +380,9 @@ export class VfxManager {
         trail.position.set(-dirX * 0.42, 0, 0);
         group.add(trail);
 
-        group.position.set(originPos.x + dirX * 1.15, 1.48, originPos.z);
+        const launchX = originPos.y > 0.25 ? originPos.x : originPos.x + dirX * 1.15;
+        const launchY = originPos.y > 0.25 ? originPos.y : 1.48;
+        group.position.set(launchX, launchY, originPos.z);
         this.group.add(group);
 
         const light = new THREE.PointLight(0xff6618, 22, 8, 1.7);
@@ -781,7 +783,12 @@ export class VfxManager {
         trail.position.x = -0.52;
         group.add(shaft, tip, fletchA, fletchB, trail);
 
-        group.position.set(originPos.x + Math.sign(vx || 1) * 0.9, originPos.y + 1.44, originPos.z);
+        const useExactOrigin = Boolean(opts.exactOrigin);
+        if (useExactOrigin) {
+            group.position.copy(originPos);
+        } else {
+            group.position.set(originPos.x + Math.sign(vx || 1) * 0.9, originPos.y + 1.44, originPos.z);
+        }
         group.rotation.y = Math.atan2(-vz, vx);
         this.group.add(group);
 

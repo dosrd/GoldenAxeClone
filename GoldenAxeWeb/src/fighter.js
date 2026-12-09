@@ -97,10 +97,13 @@ export class Fighter3D {
         // Refine PBR textures (anisotropy + mipmaps + normal calibration)
         this.materials = refineModelMaterials(this.model, opts.renderer, opts.tint);
 
-        // Attach bespoke sculpted 3D weapons, helms, horns, capes, hero shields, or archer bow-flame
+        // Attach bespoke sculpted 3D weapons, helms, horns, capes, hero shields, or live two-hand bow rig!
         const forged = attachCharacterGear(this.model, opts.gearPreset, opts.gearAccent || opts.tint || 0xd8b050);
         this.bowFlameGroup = forged.bowFlameGroup;
-        this.bowFlameBaseScale = this.bowFlameGroup ? this.bowFlameGroup.scale.x : 100;
+        this.bowFlameBaseScale = 1.0;
+        this.bowRig = forged.bowRig;
+        this.leftHandBone = forged.leftHandBone;
+        this.rightHandBone = forged.rightHandBone;
         this.backShield = forged.backShield;
         this.armShield = forged.armShield;
         this.armShieldBaseZ = this.armShield ? this.armShield.position.z : 0;
@@ -108,6 +111,21 @@ export class Fighter3D {
         this.heroSword = forged.heroSword;
         this.hipScabbardSword = forged.hipScabbardSword;
         this.archerMeleeMode = false;
+        this._bowTmp = {
+            lWorld: new THREE.Vector3(),
+            rWorld: new THREE.Vector3(),
+            lLoc: new THREE.Vector3(),
+            rLoc: new THREE.Vector3(),
+            aimDir: new THREE.Vector3(),
+            side: new THREE.Vector3(),
+            up: new THREE.Vector3(),
+            topTip: new THREE.Vector3(),
+            botTip: new THREE.Vector3(),
+            nock: new THREE.Vector3(),
+            segDir: new THREE.Vector3(),
+            mat4: new THREE.Matrix4(),
+            upY: new THREE.Vector3(0, 1, 0),
+        };
         this.isBlocking = false;
         this.blockRecoilTimer = 0;
         this.whirlwindDuration = 1.14;
@@ -117,6 +135,9 @@ export class Fighter3D {
         this.whirlwindRevPending = -1;
 
         this.root.add(this.model);
+        if (this.bowRig) {
+            this.root.add(this.bowRig.group);
+        }
 
         // Soft ground contact shadow disc right beneath feet
         const shadowSize = this.bodyRadius * 2.4;
@@ -304,6 +325,108 @@ export class Fighter3D {
         this.vel.x = knockDirX * 2.1; // Slight braced slide, zero damage!
         this.vel.z = 0;
         this.playAnim('BlockHit', false, 1.35, 0.04);
+    }
+
+    /**
+     * Exact live Two-Hand Bow, Dynamic V-String, & Nocked Arrow Alignment!
+     * Runs every frame (both in combat AND in the Ancient Hall of Champions):
+     * - Locks the bow grip onto LeftHand's exact 3D position
+     * - Aims the bow stave cleanly along the exact RightHand -> LeftHand draw line
+     * - Pulls the 2-segment taut bowstring V straight into RightHand's fingers
+     * - Places the nocked arrow shaft dead-straight from RightHand right across LeftHand's arrow rest!
+     */
+    updateBowAlignment(forceAiming = false) {
+        if (!this.bowRig || !this.leftHandBone || !this.rightHandBone) return;
+        const rig = this.bowRig;
+        if (!rig.group.visible) return;
+
+        // Ensure animated skeleton matrices are current this frame
+        this.root.updateMatrixWorld(true);
+        const t = this._bowTmp;
+        this.leftHandBone.getWorldPosition(t.lWorld);
+        this.rightHandBone.getWorldPosition(t.rWorld);
+
+        // Convert world hand positions into this.root local space (immune to root rotation/position!)
+        t.lLoc.copy(t.lWorld);
+        t.rLoc.copy(t.rWorld);
+        this.root.worldToLocal(t.lLoc);
+        this.root.worldToLocal(t.rLoc);
+
+        // Check whether the archer is actively drawing/aiming a shot
+        const isAimPose =
+            forceAiming ||
+            this.currentAnimName === 'PoseLyra' ||
+            this.currentAnimName === 'BowDraw' ||
+            this.currentAnimName === 'BowShoot' ||
+            this.state === 'ARCHER_DRAW' ||
+            this.state === 'ARCHER_SHOOT' ||
+            (this.isArcherHero && !this.archerMeleeMode && ['ATTACK_1', 'ATTACK_2', 'ATTACK_3', 'SPIN'].includes(this.state));
+
+        // 1. Place bow grip directly in LeftHand palm
+        rig.bowStave.position.copy(t.lLoc);
+
+        // 2. Compute crisp upright aim basis (+X = aim forward, +Y = vertical bow limbs, +Z = side)
+        if (isAimPose) {
+            t.aimDir.subVectors(t.lLoc, t.rLoc);
+            if (t.aimDir.lengthSq() < 0.015) t.aimDir.set(0, 0, 1);
+            else t.aimDir.normalize();
+        } else {
+            // Relaxed carry: bow points naturally forward (+Z in root space) & slightly tilted
+            t.aimDir.set(0.18, -0.15, 0.97).normalize();
+        }
+        t.side.crossVectors(t.aimDir, t.upY);
+        if (t.side.lengthSq() < 0.001) t.side.set(1, 0, 0);
+        else t.side.normalize();
+        t.up.crossVectors(t.side, t.aimDir).normalize();
+        t.mat4.makeBasis(t.aimDir, t.up, t.side);
+        rig.bowStave.quaternion.setFromRotationMatrix(t.mat4);
+
+        // 3. Compute exact top & bottom bow tip positions in root local space
+        t.topTip.copy(rig.topTipLocal).applyQuaternion(rig.bowStave.quaternion).add(t.lLoc);
+        t.botTip.copy(rig.botTipLocal).applyQuaternion(rig.bowStave.quaternion).add(t.lLoc);
+
+        // 4. Nock point: pulled directly into RightHand while aiming/drawing, else resting straight between bow tips!
+        const justReleased = this.state === 'ARCHER_SHOOT' || (this.isArcherHero && !this.archerMeleeMode && this.attackHitApplied && ['ATTACK_1', 'ATTACK_2', 'ATTACK_3'].includes(this.state));
+        if (isAimPose && !justReleased) {
+            const handDist = t.lLoc.distanceTo(t.rLoc);
+            const drawDist = Math.max(0.32, Math.min(0.78, handDist));
+            t.nock.copy(t.lLoc).addScaledVector(t.aimDir, -drawDist);
+        } else {
+            t.nock.addVectors(t.topTip, t.botTip).multiplyScalar(0.5);
+        }
+
+        // Helper to stretch a unit-height Y cylinder seamlessly from ptA to ptB
+        const placeSegment = (mesh, ptA, ptB) => {
+            t.segDir.subVectors(ptB, ptA);
+            const len = Math.max(0.01, t.segDir.length());
+            mesh.position.addVectors(ptA, ptB).multiplyScalar(0.5);
+            mesh.scale.set(1, len, 1);
+            mesh.quaternion.setFromUnitVectors(t.upY, t.segDir.divideScalar(len));
+        };
+        placeSegment(rig.stringTop, t.topTip, t.nock);
+        placeSegment(rig.stringBot, t.botTip, t.nock);
+
+        // 5. Align Nocked Arrow dead-straight from RightHand nock point through LeftHand arrow rest!
+        const showArrow = isAimPose && !justReleased;
+        rig.nockedArrow.visible = showArrow;
+        if (showArrow) {
+            rig.nockedArrow.position.copy(t.nock);
+            rig.nockedArrow.quaternion.copy(rig.bowStave.quaternion);
+        }
+    }
+
+    /**
+     * Returns the exact world position of the bow's arrow launch rest (LeftHand palm!)
+     * so fired arrows emerge cleanly from the bow with ZERO hand offset!
+     */
+    getArrowLaunchPoint() {
+        if (this.bowRig && this.leftHandBone) {
+            this.root.updateMatrixWorld(true);
+            const wp = new THREE.Vector3();
+            this.leftHandBone.getWorldPosition(wp);
+            return wp;
+        }
+        return this.pos.clone().add(new THREE.Vector3(this.facingRight ? 0.9 : -0.9, 1.44, 0));
     }
 
     /**
@@ -498,6 +621,10 @@ export class Fighter3D {
         if (this.bowFlameGroup && this.bowFlameGroup.visible) {
             const pulse = 0.85 + 0.3 * Math.sin(performance.now() * 0.03);
             this.bowFlameGroup.scale.setScalar(pulse * this.bowFlameBaseScale);
+        }
+        // Keep archer bow, taut V-string, & nocked arrow locked dead-on between LeftHand & RightHand!
+        if (this.bowRig) {
+            this.updateBowAlignment(false);
         }
 
         if (this.role === 'thief' && this.state !== 'RUN_AWAY' && this.state !== 'HIT') {

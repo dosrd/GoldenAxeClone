@@ -421,6 +421,120 @@ function buildHeroShieldMesh(heroPreset) {
 }
 
 /**
+ * Builds a world-scale Two-Hand Aligned Recurve Bow Rig (`group`, `bowStave`, `stringTop`,
+ * `stringBot`, `nockedArrow`, `flameGroup`, `topTipLocal`, `botTipLocal`):
+ * - `bowStave` origin (0,0,0) sits EXACTLY in LeftHand's grip; +X points toward the target, +Y points UP!
+ * - `stringTop` & `stringBot` dynamically stretch between the bow tips and RightHand's nock point!
+ * - `nockedArrow` has its rear nock at x = 0 (RightHand) and points dead-straight along +X through LeftHand!
+ */
+function buildAlignedBowRig(preset) {
+    const isHero = preset === 'hero_lyra';
+    const group = new THREE.Group();
+    const bowStave = new THREE.Group();
+    group.add(bowStave);
+
+    const limbMat = pbr(isHero ? 0x6e4220 : 0x4e1a14, 0.52, 0.22, 0, 0, 'wood');
+    const goldMat = pbr(isHero ? 0xf7cf52 : 0xe8a438, 0.20, 0.94, isHero ? 0x382000 : 0x200800, 0.16, 'gold');
+
+    // Sleek realistic recurve bow arc (1.25m tall, 0.27m brace depth) centered so grip sits at EXACTLY (0,0,0)!
+    const arcRadius = 0.86;
+    const arcSpan = Math.PI * 0.52;
+    const arc = new THREE.Mesh(new THREE.TorusGeometry(arcRadius, 0.022, 10, 28, arcSpan), limbMat);
+    arc.rotation.z = -arcSpan * 0.5;
+    arc.position.x = -arcRadius;
+    arc.castShadow = true;
+    bowStave.add(arc);
+
+    // Wrapped leather & engraved gold grip directly at (0, 0, 0) (LeftHand palm!)
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.030, 0.20, 10), goldMat);
+    grip.position.set(0, 0, 0);
+    bowStave.add(grip);
+
+    // Ornate recurve limb tips at the exact ends of the arc
+    const tipAngle = arcSpan * 0.5;
+    const tipX = -arcRadius + Math.cos(tipAngle) * arcRadius; // ~ -0.271
+    const tipY = Math.sin(tipAngle) * arcRadius;              // ~ 0.627
+    const topTipLocal = new THREE.Vector3(tipX, tipY, 0);
+    const botTipLocal = new THREE.Vector3(tipX, -tipY, 0);
+
+    for (const sy of [1, -1]) {
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.15, 8), goldMat);
+        tip.position.set(tipX - 0.02, sy * (tipY + 0.03), 0);
+        tip.rotation.z = sy > 0 ? 0.58 : Math.PI - 0.58;
+        bowStave.add(tip);
+    }
+
+    // Dynamic 2-segment taut bowstring (each cylinder is unit height 1.0 along +Y, scaled live every frame!)
+    const strGeo = new THREE.CylinderGeometry(0.006, 0.006, 1.0, 6);
+    const strMat = new THREE.MeshBasicMaterial({ color: 0xf7f2dc });
+    const stringTop = new THREE.Mesh(strGeo, strMat);
+    const stringBot = new THREE.Mesh(strGeo, strMat);
+    group.add(stringTop, stringBot);
+
+    // Perfectly aligned Nocked Arrow: rear nock at x = 0 (RightHand fingers!), arrowhead at x = +0.96!
+    const nockedArrow = new THREE.Group();
+    const arrowLen = 0.94;
+    const shaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.012, 0.012, arrowLen, 6),
+        pbr(0xe8d0a0, 0.55, 0.15)
+    );
+    shaft.rotation.z = Math.PI / 2;
+    shaft.position.x = arrowLen * 0.5;
+
+    const headMat = isHero
+        ? pbr(0x52ffb0, 0.15, 0.6, 0x18e078, 0.95)
+        : pbr(0xff9228, 0.2, 0.5, 0xff4210, 1.2);
+    const headCone = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.16, 5), headMat);
+    headCone.rotation.z = -Math.PI / 2;
+    headCone.position.x = arrowLen + 0.05;
+
+    const fletchMat = new THREE.MeshBasicMaterial({
+        color: isHero ? 0x38ff9c : 0xff5a18,
+        side: THREE.DoubleSide,
+    });
+    const fletchA = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.085), fletchMat);
+    fletchA.position.x = 0.11;
+    const fletchB = fletchA.clone();
+    fletchB.rotation.x = Math.PI / 2;
+    nockedArrow.add(shaft, headCone, fletchA, fletchB);
+
+    // Optional blazing flame right on the nocked arrowhead (visible during Enemy Flame Archer draw!)
+    let flameGroup = null;
+    if (!isHero) {
+        flameGroup = new THREE.Group();
+        const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 1), new THREE.MeshBasicMaterial({ color: 0xfff08a }));
+        const halo = new THREE.Mesh(
+            new THREE.SphereGeometry(0.16, 10, 10),
+            new THREE.MeshBasicMaterial({
+                color: 0xff4c12,
+                transparent: true,
+                opacity: 0.78,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+            })
+        );
+        const light = new THREE.PointLight(0xff6418, 18, 7, 1.7);
+        flameGroup.add(core, halo, light);
+        flameGroup.position.set(arrowLen + 0.06, 0, 0);
+        flameGroup.visible = false;
+        nockedArrow.add(flameGroup);
+    }
+
+    group.add(nockedArrow);
+    return {
+        group,
+        bowStave,
+        stringTop,
+        stringBot,
+        nockedArrow,
+        flameGroup,
+        topTipLocal,
+        botTipLocal,
+        arrowTipLocal: new THREE.Vector3(arrowLen + 0.06, 0, 0),
+    };
+}
+
+/**
  * Attaches bespoke sculpted 3D gear to a fighter's skeleton based on `gearPreset`.
  * Returns `{ bowFlameGroup, backShield, armShield }` so heroes wear their shield
  * strapped on their back and whip it onto their left forearm while BLOCKING!
@@ -431,8 +545,11 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
         backShield: null,
         armShield: null,
         heroBow: null,
+        bowRig: null,
         heroSword: null,
         hipScabbardSword: null,
+        leftHandBone: null,
+        rightHandBone: null,
     };
     if (!gearPreset) return result;
 
@@ -443,6 +560,8 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
     const rHand = bones.get('righthand');
     const lHand = bones.get('lefthand');
     const lForearm = bones.get('leftforearm') || lHand;
+    result.leftHandBone = lHand || null;
+    result.rightHandBone = rHand || null;
 
     const mount = (bone, group, offset = [0, 0, 0], rot = [0, 0, 0]) => {
         if (!bone) return;
@@ -504,38 +623,14 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
         }
         mount(spine2, quiver, [0.16, 0.08, -0.22], [0.12, 0, -0.34]);
 
-        // Ornate Sculpted Elven Recurve Longbow in Left Hand (carved oak + engraved golden tips + nocked emerald arrow!)
-        const bow = new THREE.Group();
-        const limbMat = pbr(0x6e4220, 0.55, 0.22, 0, 0, 'wood');
-        const goldTipMat = pbr(0xf7cf52, 0.20, 0.95, 0x382000, 0.15, 'gold');
-        const mainArc = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.024, 10, 26, Math.PI * 0.96), limbMat);
-        mainArc.rotation.z = -Math.PI * 0.48;
-        mainArc.position.x = -0.18;
-        const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.20, 10), goldTipMat);
-        grip.position.x = 0.44;
-        for (const sy of [-0.61, 0.61]) {
-            const tip = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.16, 8), goldTipMat);
-            tip.position.set(-0.20, sy, 0);
-            tip.rotation.z = sy > 0 ? 0.55 : Math.PI - 0.55;
-            bow.add(tip);
-        }
-        const stringMesh = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.0055, 0.0055, 1.22, 5),
-            new THREE.MeshBasicMaterial({ color: 0xf4f0d8 })
-        );
-        stringMesh.position.x = -0.14;
-        // Nocked gleaming emerald-tipped arrow ready on the rest!
-        const arrowShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.88, 6), pbr(0xe8d0a0, 0.55, 0.15));
-        arrowShaft.rotation.z = Math.PI / 2;
-        arrowShaft.position.set(0.28, 0.04, 0.02);
-        const arrowHead = new THREE.Mesh(new THREE.ConeGeometry(0.034, 0.13, 4), pbr(0x52ffb0, 0.15, 0.6, 0x18e078, 0.85));
-        arrowHead.rotation.z = -Math.PI / 2;
-        arrowHead.position.set(0.75, 0.04, 0.02);
-        bow.add(mainArc, grip, stringMesh, arrowShaft, arrowHead);
-        mount(lHand || rHand, bow, [0.02, 0.04, 0.06], [0, Math.PI / 2, 0]);
-        result.heroBow = bow;
+        // Live Two-Hand Aligned Elven Recurve Longbow + Dynamic V-String + Nocked Arrow!
+        // (Mounted on fighter root & aligned live every frame between LeftHand and RightHand!)
+        const bowRig = buildAlignedBowRig('hero_lyra');
+        result.bowRig = bowRig;
+        result.heroBow = bowRig.group;
 
         // Gleaming Damascus Steel & Engraved-Gold Elven Ranger Sword (drawn in Right Hand for close-range combat!)
+        const goldTipMat = pbr(0xf7cf52, 0.20, 0.95, 0x382000, 0.15, 'gold');
         const makeElvenSword = () => {
             const sw = new THREE.Group();
             const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.019, 0.22, 8), pbr(0x3a2416, 0.78, 0.14, 0, 0, 'wood'));
@@ -838,45 +933,11 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050)
         mount(rHand, gAxe, [0.02, 0.06, 0.02], [Math.PI / 2, 0, 0]);
     }
 
-    // --- ENEMY FLAME ARCHER (Sculpted Recurve Crimson War-Bow + Live Blazing Arrowhead!) ---
+    // --- ENEMY FLAME ARCHER (Live Two-Hand Aligned Crimson War-Bow + Blazing Nocked Arrowhead!) ---
     if (gearPreset === 'enemy_flame_archer') {
-        const bow = new THREE.Group();
-        const bowWood = pbr(0x521c14, 0.65, 0.25);
-        const bowGold = pbr(0xe8a838, 0.26, 0.90);
-        const arc = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.024, 8, 20, Math.PI * 0.92), bowWood);
-        arc.rotation.z = -Math.PI * 0.46;
-        arc.position.x = -0.15;
-        const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.030, 0.16, 8), bowGold);
-        grip.position.x = 0.41;
-        const stringMesh = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.006, 0.006, 1.08, 5),
-            new THREE.MeshBasicMaterial({ color: 0xf0e4c8 })
-        );
-        stringMesh.position.x = -0.06;
-        bow.add(arc, grip, stringMesh);
-        mount(lHand || rHand, bow, [0.0, 0.04, 0.06], [0, Math.PI / 2, 0]);
-
-        // Live blazing arrowhead flame attached to bow hand — visible while aiming!
-        const bowFlame = new THREE.Group();
-        const core = new THREE.Mesh(
-            new THREE.OctahedronGeometry(0.095, 1),
-            new THREE.MeshBasicMaterial({ color: 0xfff08a })
-        );
-        const halo = new THREE.Mesh(
-            new THREE.SphereGeometry(0.16, 10, 10),
-            new THREE.MeshBasicMaterial({
-                color: 0xff4c12,
-                transparent: true,
-                opacity: 0.78,
-                blending: THREE.AdditiveBlending,
-                depthWrite: false,
-            })
-        );
-        const light = new THREE.PointLight(0xff6418, 18, 7, 1.7);
-        bowFlame.add(core, halo, light);
-        bowFlame.visible = false;
-        mount(lHand || rHand, bowFlame, [0.0, 0.14, 0.16]);
-        result.bowFlameGroup = bowFlame;
+        const bowRig = buildAlignedBowRig('enemy_flame_archer');
+        result.bowRig = bowRig;
+        result.bowFlameGroup = bowRig.flameGroup;
     }
 
     // --- AXE MARAUDER & BONE AXE-THROWER (Sculpted Crescent Throwing Battle-Axe!) ---

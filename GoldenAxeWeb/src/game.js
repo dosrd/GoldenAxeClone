@@ -1493,6 +1493,7 @@ class GoldenAxeWebGame {
             const baseYaw = f.selectBaseYaw || 0;
             const targetYaw = active ? baseYaw + Math.sin(t * 0.9) * 0.26 : baseYaw;
             f.root.rotation.y += (targetYaw - f.root.rotation.y) * Math.min(1, dt * 6);
+            if (f.bowRig) f.updateBowAlignment(true);
         });
     }
 
@@ -1568,7 +1569,7 @@ class GoldenAxeWebGame {
                     e.pendingArrowFire = false;
                     const dirX = e.facingRight ? 1 : -1;
                     this.sound.playArrowRelease();
-                    this.vfx.spawnFlamingArrow(e.pos, dirX, e.damage, e.eliteArrows);
+                    this.vfx.spawnFlamingArrow(e.getArrowLaunchPoint(), dirX, e.damage, e.eliteArrows);
                 }
                 this.checkEnemyAttackHit(e);
             }
@@ -2572,28 +2573,29 @@ class GoldenAxeWebGame {
         if (!p.slashSpawned) {
             p.slashSpawned = true;
             if (p.isArcherHero && !p.archerMeleeMode) {
-                // Playable Archer Champion (Lyra Flamebow) at LONG RANGE: loose gleaming piercing arrows!
+                // Playable Archer Champion (Lyra Flamebow) at LONG RANGE: loose gleaming piercing arrows straight from her bow hand!
                 p.attackHitApplied = true;
                 this.sound.playArrowRelease();
                 const dirX = p.facingRight ? 1 : -1;
+                const bowOrigin = p.getArrowLaunchPoint();
                 if (p.state === 'SPIN') {
                     // 360° Spin Volley: twin arrows flying left & right!
-                    this.vfx.spawnHeroArrow(p.pos, 1, 0, { damage: 10, heavy: true });
-                    this.vfx.spawnHeroArrow(p.pos, -1, 0, { damage: 10, heavy: true });
+                    this.vfx.spawnHeroArrow(bowOrigin, 1, 0, { damage: 10, heavy: true, exactOrigin: true });
+                    this.vfx.spawnHeroArrow(bowOrigin, -1, 0, { damage: 10, heavy: true, exactOrigin: true });
                     this.vfx.spawnSlashArc(p.pos, p.facingRight, 'spin', 0x38ff9c);
                 } else if (!p.onGround) {
                     // Jump-Shot: fires angled toward airborne Sky Firehawks (or crisp forward aerial arrow!)
                     const nearBird = this.skyBirds.find((b) => b.alive && Math.abs(b.pos.x - p.pos.x) < 11);
-                    const vy = nearBird ? Math.max(0.5, (nearBird.pos.y - (p.pos.y + 1.4)) * 2.2) : 0.4;
-                    this.vfx.spawnHeroArrow(p.pos, dirX, 0, { damage: 11, heavy: true, vy });
+                    const vy = nearBird ? Math.max(0.5, (nearBird.pos.y - bowOrigin.y) * 2.2) : 0.4;
+                    this.vfx.spawnHeroArrow(bowOrigin, dirX, 0, { damage: 11, heavy: true, vy, exactOrigin: true });
                 } else {
                     const isFinisher = p.state === 'ATTACK_3' && !p.comboQueued;
                     const dmg = isFinisher ? 12 : p.state === 'ATTACK_2' ? 9 : MELEE_DAMAGE;
-                    this.vfx.spawnHeroArrow(p.pos, dirX, 0, { damage: dmg, heavy: isFinisher });
+                    this.vfx.spawnHeroArrow(bowOrigin, dirX, 0, { damage: dmg, heavy: isFinisher, exactOrigin: true });
                     if (isFinisher) {
                         // 3rd-shot rapid fan adds a slight angled twin arrow!
-                        this.vfx.spawnHeroArrow(p.pos, dirX, 0.24, { damage: 9, heavy: false });
-                        this.vfx.spawnHeroArrow(p.pos, dirX, -0.24, { damage: 9, heavy: false });
+                        this.vfx.spawnHeroArrow(bowOrigin, dirX, 0.24, { damage: 9, heavy: false, exactOrigin: true });
+                        this.vfx.spawnHeroArrow(bowOrigin, dirX, -0.24, { damage: 9, heavy: false, exactOrigin: true });
                     }
                 }
                 return;
