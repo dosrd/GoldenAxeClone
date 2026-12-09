@@ -25,3 +25,18 @@ replay_pid*
 
 # ignore anything named dist/ and below
 dist/
+build/
+
+# Secrets & environment files (never commit API keys!)
+.env
+.env.*
+!.env.example
+
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+
+# OS junk
+.DS_Store
+Thumbs.db

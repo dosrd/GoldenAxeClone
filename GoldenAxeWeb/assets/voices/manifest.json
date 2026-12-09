@@ -1,0 +1,370 @@
+{
+  "ax": {
+    "bird_kill": [
+      {
+        "file": "assets/voices/ax/bird_kill_0.wav",
+        "text": "Out of the sky, firebird!"
+      }
+    ],
+    "block": [
+      {
+        "file": "assets/voices/ax/block_0.wav",
+        "text": "Not on my shield! Try harder!"
+      },
+      {
+        "file": "assets/voices/ax/block_1.wav",
+        "text": "You can't touch me!"
+      }
+    ],
+    "boss": [
+      {
+        "file": "assets/voices/ax/boss_0.wav",
+        "text": "Big armor, same fate! Come meet your end!"
+      }
+    ],
+    "hit": [
+      {
+        "file": "assets/voices/ax/hit_0.wav",
+        "text": "Take that!"
+      },
+      {
+        "file": "assets/voices/ax/hit_1.wav",
+        "text": "You can't have me!"
+      },
+      {
+        "file": "assets/voices/ax/hit_2.wav",
+        "text": "I am too much for you!"
+      },
+      {
+        "file": "assets/voices/ax/hit_3.wav",
+        "text": "Taste barbarian steel!"
+      }
+    ],
+    "hurt": [
+      {
+        "file": "assets/voices/ax/hurt_0.wav",
+        "text": "Ugh! Lucky shot! Now I'm furious!"
+      }
+    ],
+    "kill": [
+      {
+        "file": "assets/voices/ax/kill_0.wav",
+        "text": "You will all be dead!"
+      },
+      {
+        "file": "assets/voices/ax/kill_1.wav",
+        "text": "Stay down, weakling!"
+      },
+      {
+        "file": "assets/voices/ax/kill_2.wav",
+        "text": "Who dares come next?!"
+      }
+    ],
+    "magic": [
+      {
+        "file": "assets/voices/ax/magic_0.wav",
+        "text": "Feel the earth shatter!"
+      },
+      {
+        "file": "assets/voices/ax/magic_1.wav",
+        "text": "Burn in volcanic fury!"
+      }
+    ],
+    "start": [
+      {
+        "file": "assets/voices/ax/start_0.wav",
+        "text": "Death Adder's army ends today!"
+      },
+      {
+        "file": "assets/voices/ax/start_1.wav",
+        "text": "Come on! Let's crush them all!"
+      }
+    ],
+    "whirlwind": [
+      {
+        "file": "assets/voices/ax/whirlwind_0.wav",
+        "text": "Clear the floor! Spin to oblivion!"
+      },
+      {
+        "file": "assets/voices/ax/whirlwind_1.wav",
+        "text": "I am a storm of steel!"
+      }
+    ]
+  },
+  "tyris": {
+    "bird_kill": [
+      {
+        "file": "assets/voices/tyris/bird_kill_0.wav",
+        "text": "Clipped your wings! Fall from the sky!"
+      }
+    ],
+    "block": [
+      {
+        "file": "assets/voices/tyris/block_0.wav",
+        "text": "Blocked! Is that all you've got?!"
+      },
+      {
+        "file": "assets/voices/tyris/block_1.wav",
+        "text": "My shield laughs at you!"
+      }
+    ],
+    "boss": [
+      {
+        "file": "assets/voices/tyris/boss_0.wav",
+        "text": "You're just a bigger target! Come die!"
+      }
+    ],
+    "hit": [
+      {
+        "file": "assets/voices/tyris/hit_0.wav",
+        "text": "Take that!"
+      },
+      {
+        "file": "assets/voices/tyris/hit_1.wav",
+        "text": "Too slow! You can't have me!"
+      },
+      {
+        "file": "assets/voices/tyris/hit_2.wav",
+        "text": "I am too much for you!"
+      },
+      {
+        "file": "assets/voices/tyris/hit_3.wav",
+        "text": "Feel my blade's wrath!"
+      }
+    ],
+    "hurt": [
+      {
+        "file": "assets/voices/tyris/hurt_0.wav",
+        "text": "Argh! You'll pay in blood for that!"
+      }
+    ],
+    "kill": [
+      {
+        "file": "assets/voices/tyris/kill_0.wav",
+        "text": "You will all be dead!"
+      },
+      {
+        "file": "assets/voices/tyris/kill_1.wav",
+        "text": "Fall before the Amazon!"
+      },
+      {
+        "file": "assets/voices/tyris/kill_2.wav",
+        "text": "Next! Who else wants to bleed?!"
+      }
+    ],
+    "magic": [
+      {
+        "file": "assets/voices/tyris/magic_0.wav",
+        "text": "Dragon fire, consume them all!"
+      },
+      {
+        "file": "assets/voices/tyris/magic_1.wav",
+        "text": "Turn to ash before me!"
+      }
+    ],
+    "start": [
+      {
+        "file": "assets/voices/tyris/start_0.wav",
+        "text": "I'll cut through every last one of you!"
+      },
+      {
+        "file": "assets/voices/tyris/start_1.wav",
+        "text": "Draw your blades, fools!"
+      }
+    ],
+    "whirlwind": [
+      {
+        "file": "assets/voices/tyris/whirlwind_0.wav",
+        "text": "Dance in my cyclone of blades!"
+      },
+      {
+        "file": "assets/voices/tyris/whirlwind_1.wav",
+        "text": "Not a single one escapes!"
+      }
+    ]
+  },
+  "gilius": {
+    "bird_kill": [
+      {
+        "file": "assets/voices/gilius/bird_kill_0.wav",
+        "text": "Down from the clouds, fiery pest!"
+      }
+    ],
+    "block": [
+      {
+        "file": "assets/voices/gilius/block_0.wav",
+        "text": "Solid dwarven steel! Try harder!"
+      },
+      {
+        "file": "assets/voices/gilius/block_1.wav",
+        "text": "Ha! Bounced right off my shield!"
+      }
+    ],
+    "boss": [
+      {
+        "file": "assets/voices/gilius/boss_0.wav",
+        "text": "Come here, you overgrown tin can!"
+      }
+    ],
+    "hit": [
+      {
+        "file": "assets/voices/gilius/hit_0.wav",
+        "text": "Take that, you filth!"
+      },
+      {
+        "file": "assets/voices/gilius/hit_1.wav",
+        "text": "You can't have me!"
+      },
+      {
+        "file": "assets/voices/gilius/hit_2.wav",
+        "text": "I am too much for the lot of you!"
+      },
+      {
+        "file": "assets/voices/gilius/hit_3.wav",
+        "text": "Have a taste of iron!"
+      }
+    ],
+    "hurt": [
+      {
+        "file": "assets/voices/gilius/hurt_0.wav",
+        "text": "Grah! That just made me angrier!"
+      }
+    ],
+    "kill": [
+      {
+        "file": "assets/voices/gilius/kill_0.wav",
+        "text": "You will all be dead before sundown!"
+      },
+      {
+        "file": "assets/voices/gilius/kill_1.wav",
+        "text": "Stay in the dirt!"
+      },
+      {
+        "file": "assets/voices/gilius/kill_2.wav",
+        "text": "Another skull cracked! Who's next?!"
+      }
+    ],
+    "magic": [
+      {
+        "file": "assets/voices/gilius/magic_0.wav",
+        "text": "Thunder of the ancients, strike them down!"
+      },
+      {
+        "file": "assets/voices/gilius/magic_1.wav",
+        "text": "Lightning, fry the lot of them!"
+      }
+    ],
+    "start": [
+      {
+        "file": "assets/voices/gilius/start_0.wav",
+        "text": "By my beard, let the slaughter begin!"
+      },
+      {
+        "file": "assets/voices/gilius/start_1.wav",
+        "text": "Step up and taste my axe!"
+      }
+    ],
+    "whirlwind": [
+      {
+        "file": "assets/voices/gilius/whirlwind_0.wav",
+        "text": "Whirlwind of iron! Fly, fools!"
+      },
+      {
+        "file": "assets/voices/gilius/whirlwind_1.wav",
+        "text": "Out of my way, all of you!"
+      }
+    ]
+  },
+  "lyra": {
+    "start": [
+      {
+        "file": "assets/voices/lyra/start_0.wav",
+        "text": "My bow is drawn! None of them will escape!"
+      },
+      {
+        "file": "assets/voices/lyra/start_1.wav",
+        "text": "Let the arrows fly! Today they fall!"
+      }
+    ],
+    "hit": [
+      {
+        "file": "assets/voices/lyra/hit_0.wav",
+        "text": "Bullseye! Take that!"
+      },
+      {
+        "file": "assets/voices/lyra/hit_1.wav",
+        "text": "Too slow for my arrows!"
+      },
+      {
+        "file": "assets/voices/lyra/hit_2.wav",
+        "text": "Right through your armor!"
+      },
+      {
+        "file": "assets/voices/lyra/hit_3.wav",
+        "text": "You can't outrun my bow!"
+      }
+    ],
+    "kill": [
+      {
+        "file": "assets/voices/lyra/kill_0.wav",
+        "text": "Another one pinned to the dust!"
+      },
+      {
+        "file": "assets/voices/lyra/kill_1.wav",
+        "text": "You will all be dead!"
+      },
+      {
+        "file": "assets/voices/lyra/kill_2.wav",
+        "text": "Next target, step right up!"
+      }
+    ],
+    "whirlwind": [
+      {
+        "file": "assets/voices/lyra/whirlwind_0.wav",
+        "text": "Arrow cyclone! Feel the storm!"
+      },
+      {
+        "file": "assets/voices/lyra/whirlwind_1.wav",
+        "text": "Arrows in every direction! Fall!"
+      }
+    ],
+    "magic": [
+      {
+        "file": "assets/voices/lyra/magic_0.wav",
+        "text": "Starfall barrage! Rain down upon them!"
+      },
+      {
+        "file": "assets/voices/lyra/magic_1.wav",
+        "text": "Sky of emerald arrows, obliterate them!"
+      }
+    ],
+    "block": [
+      {
+        "file": "assets/voices/lyra/block_0.wav",
+        "text": "Blocked cleanly! Try harder!"
+      },
+      {
+        "file": "assets/voices/lyra/block_1.wav",
+        "text": "You can't touch me!"
+      }
+    ],
+    "hurt": [
+      {
+        "file": "assets/voices/lyra/hurt_0.wav",
+        "text": "Gah! You'll pay for that with an arrow!"
+      }
+    ],
+    "boss": [
+      {
+        "file": "assets/voices/lyra/boss_0.wav",
+        "text": "A giant target for my sharpest arrows! Come die!"
+      }
+    ],
+    "bird_kill": [
+      {
+        "file": "assets/voices/lyra/bird_kill_0.wav",
+        "text": "Shot clean out of the sky!"
+      }
+    ]
+  }
+}

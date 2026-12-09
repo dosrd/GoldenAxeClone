@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GOLDEN AXE 3D — Three.js Browser Edition</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "./vendor/three/three.module.js",
+                "three/addons/": "./vendor/three/addons/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Loading Screen -->
+    <div id="loading-screen" class="fullscreen-overlay">
+        <div class="loading-box">
+            <h1 class="game-logo">GOLDEN AXE <span>3D</span></h1>
+            <p class="loading-sub">THREE.JS PBR EDITION • ALL 10 STAGES</p>
+            <div class="loading-bar-track">
+                <div id="loading-bar-fill"></div>
+            </div>
+            <div id="loading-label">Preparing 3D warriors...</div>
+        </div>
+    </div>
+
+    <!-- 3D Hero Select Overlay -->
+    <div id="hero-select-overlay" class="hidden">
+        <header class="select-header">
+            <h1 class="game-logo">GOLDEN AXE <span>3D</span></h1>
+            <p class="select-tagline">CHOOSE YOUR CHAMPION TO DEFEAT DEATH ADDER</p>
+        </header>
+
+        <footer class="select-footer">
+            <div id="hero-cards" class="hero-cards"></div>
+            <div class="select-actions">
+                <label class="stage-jump-label">
+                    START STAGE:
+                    <select id="select-stage-jump"></select>
+                </label>
+                <button id="btn-start-quest" class="gold-btn">⚔ EMBARK ON QUEST [ENTER]</button>
+            </div>
+            <div class="controls-strip">
+                <span><b>CLICK 3D HERO</b> Choose</span>
+                <span><b>MOUSE / ARROWS</b> Move &amp; Attack</span>
+                <span><b>C / SHIFT</b> Shield Block (Front)</span>
+                <span><b>RIGHT-CLICK / F</b> 360° Spin</span>
+                <span><b>D / POTIONS</b> Magic</span>
+            </div>
+        </footer>
+    </div>
+
+    <!-- Active Gameplay HUD -->
+    <div id="game-hud" class="hidden">
+        <!-- Top-Left Hero Status Card -->
+        <div class="hud-hero-panel">
+            <div class="portrait-frame">
+                <img id="hud-portrait" src="assets/textures/ax_portrait.png" alt="Hero" />
+                <span id="hud-lives" title="Remaining Hero Lives">❤ ×3</span>
+            </div>
+            <div class="hero-bars">
+                <div class="hero-top-row">
+                    <span id="hud-hero-name">AX BATTLER</span>
+                    <span id="hud-hp-text">5/5 BARS (80)</span>
+                </div>
+                <div class="hp-track">
+                    <div id="hud-hp-fill"></div>
+                </div>
+                <div id="hud-magic-row" class="magic-row" title="Click or press D to cast Hero Magic (uses 1 Magic Pendant)">
+                    <div id="hud-potions"></div>
+                    <span id="hud-magic-label">VOLCANO [D]</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Top-Center Boss Health Bar -->
+        <div id="boss-hud" class="hidden">
+            <div id="boss-name">BAD BROTHER</div>
+            <div class="boss-track">
+                <div id="boss-hp-fill"></div>
+            </div>
+        </div>
+
+        <!-- Top-Right Stage, Score & Quick Controls -->
+        <div class="hud-right-panel">
+            <div class="stage-score-row">
+                <span id="hud-stage-title">STAGE 1: THE WILDERNESS</span>
+                <span class="score-pill">✦ POINTS <b id="hud-score">0</b></span>
+            </div>
+            <div class="hud-toolbar">
+                <select id="hud-stage-select" title="Jump to any of the 10 stages"></select>
+                <button id="btn-block-hold" class="mini-btn" title="Hold to raise shield (or hold C / Shift)">🛡 Block</button>
+                <button id="btn-voice" class="mini-btn" title="Toggle Hero Battle Voice (V)">🗣 Voice</button>
+                <button id="btn-mute" class="mini-btn">🔊 Sound</button>
+                <button id="btn-controls" class="mini-btn">⌨ Keys</button>
+                <button id="btn-hero-menu" class="mini-btn">⚔ Heroes</button>
+            </div>
+        </div>
+
+        <!-- Dynamic Combo, GO >>>, and Center Wave Banner -->
+        <div id="hud-combo" class="hidden">3 HIT COMBO!</div>
+        <div id="go-indicator" class="hidden">GO ❯❯❯</div>
+        <div id="center-banner" class="hidden">STAGE 1: THE WILDERNESS</div>
+
+        <!-- World-Projected Floating Enemy HP Bars, Hero Voice Speech Bubble & Damage Numbers -->
+        <div id="world-hp-bars"></div>
+        <div id="hero-speech-bubble" class="hidden">“Take that!”</div>
+        <div id="damage-popups"></div>
+    </div>
+
+    <!-- Storyline Dialog Overlay -->
+    <div id="dialog-overlay" class="hidden">
+        <div class="dialog-box">
+            <div id="dialog-speaker" class="dialog-speaker">AX BATTLER</div>
+            <p id="dialog-text"></p>
+            <button id="btn-dialog-next" class="gold-btn small">CONTINUE [ENTER / A]</button>
+        </div>
+    </div>
+
+    <!-- Old Map Chapter Interlude -->
+    <div id="old-map-overlay" class="fullscreen-overlay hidden">
+        <div class="parchment-card">
+            <h2 id="old-map-title">ROAD TO DEATH ADDER'S CASTLE</h2>
+            <div id="old-map-trail" class="map-trail"></div>
+            <p id="old-map-text"></p>
+            <button id="btn-map-continue" class="gold-btn">MARCH ONWARD [ENTER]</button>
+        </div>
+    </div>
+
+    <!-- Victory / Game Over Screen -->
+    <div id="end-overlay" class="fullscreen-overlay hidden">
+        <div class="end-card">
+            <h2 id="end-title">VICTORY</h2>
+            <p id="end-subtitle"></p>
+            <div class="grade-badge">
+                <span>STRENGTH RATING</span>
+                <strong id="end-grade">S</strong>
+            </div>
+            <div id="end-stats" class="end-stats"></div>
+            <div class="end-buttons">
+                <button id="btn-end-primary" class="gold-btn">⚔ Play Again</button>
+                <button id="btn-end-hero" class="mini-btn large">Choose Hero</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Controls Modal -->
+    <div id="controls-modal" class="fullscreen-overlay hidden">
+        <div class="controls-card">
+            <h3>⚔ GOLDEN AXE 3D CONTROLS</h3>
+            <ul>
+                <li><span>Left-Click / Drag Ground</span><b>Move Hero (Click Far or Double-Click to Sprint)</b></li>
+                <li><span>Left-Click Enemy / A (×4)</span><b>Combo Chain → Natural 3× 360° Whirlwind Cyclone!</b></li>
+                <li><span>Hold C / Shift / 🛡 Block</span><b>Raise Shield (Blocks Front Hits &amp; Arrows; Back Exposed!)</b></li>
+                <li><span>Right-Click / F</span><b>360° Spinning Heavy Attack</b></li>
+                <li><span>Middle-Click / S / Space</span><b>Jump (Jump + A to Slay Sky Firebirds!)</b></li>
+                <li><span>Click Potion Gems / D</span><b>Cast High-Power Hero Elemental Magic</b></li>
+                <li><span>Arrow Keys / A</span><b>8-Way Movement &amp; Melee Combo</b></li>
+                <li><span>F2 / F3 / M / V</span><b>Restart / Hero Select / Mute SFX / Toggle Voice</b></li>
+            </ul>
+            <button id="btn-controls-close" class="gold-btn small">CLOSE</button>
+        </div>
+    </div>
+
+    <script type="module" src="src/game.js"></script>
+</body>
+</html>
