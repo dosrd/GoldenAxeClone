@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { withRetry } from './loadRetry.js';
 
 /**
  * Loads real Mixamo Great Sword motion-capture FBX animations once and cleanly
@@ -16,6 +17,7 @@ export class MixamoAnimRetargeter {
     constructor() {
         this.fbxLoader = new FBXLoader();
         this.sources = new Map();
+        this.retargetCache = new Map();
     }
 
     static normalizeBoneName(name) {
@@ -50,16 +52,16 @@ export class MixamoAnimRetargeter {
             ['CivilianFastRun', 'assets/anims/Fast_Run.fbx'],
             ['CivilianJog',     'assets/anims/Jog_Forward.fbx'],
             // 4 Distinct Hero Select Stance Poses in the Ancient Hall of Champions!
-            ['PoseAx',          'assets/anims/Great_Sword_Idle_3.fbx'],
-            ['PoseTyris',       'assets/anims/Unarmed_Idle.fbx'],
-            ['PoseGilius',      'assets/anims/Dwarf_Idle.fbx'],
-            ['PoseLyra',        'assets/anims/Idle_Aiming.fbx'],
+            ['PoseVanguard',          'assets/anims/Breathing_Idle.fbx'],
+            ['PoseBlade',       'assets/anims/Unarmed_Idle.fbx'],
+            ['PoseAxe',      'assets/anims/Great_Sword_Idle_3.fbx'],
+            ['PoseArcher',        'assets/anims/Idle_Aiming.fbx'],
         ];
 
         let done = 0;
-        for (const [name, url] of clipDefs) {
+        await Promise.all(clipDefs.map(async ([name, url]) => {
             try {
-                const fbx = await this.fbxLoader.loadAsync(url);
+                const fbx = await withRetry(() => this.fbxLoader.loadAsync(url));
                 if (fbx.animations && fbx.animations.length > 0) {
                     const clip = fbx.animations[0];
                     const srcRestQuats = new Map();
@@ -84,13 +86,17 @@ export class MixamoAnimRetargeter {
             }
             done++;
             if (onProgress) onProgress(done / clipDefs.length, name);
-        }
+        }));
     }
 
     /**
-     * Builds a Map<clipName, THREE.AnimationClip> retargeted cleanly onto `targetRoot`.
+     * Builds a Map<clipName, THREE.AnimationClip> retargeted onto `targetRoot`.
+     * The result depends only on the skeleton's rest pose, so every clone of the
+     * same model shares one set of clips: pass the model URL as `cacheKey` and
+     * spawning another enemy of a known type costs nothing here.
      */
-    retargetAllFor(targetRoot) {
+    retargetAllFor(targetRoot, cacheKey = null) {
+        if (cacheKey && this.retargetCache.has(cacheKey)) return this.retargetCache.get(cacheKey);
         const dstBones = new Map();
         targetRoot.traverse((obj) => {
             if (obj.isBone) {
@@ -166,6 +172,7 @@ export class MixamoAnimRetargeter {
                 outClips.set(clipName, new THREE.AnimationClip(clipName, src.clip.duration, newTracks));
             }
         }
+        if (cacheKey) this.retargetCache.set(cacheKey, outClips);
         return outClips;
     }
 }

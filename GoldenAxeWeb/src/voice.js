@@ -1,18 +1,24 @@
 /**
- * Local Pre-Generated Studio Voice Engine (Zero Browser TTS, Zero Realtime LLM!):
- * - Plays pre-generated realistic angry neural .wav clips from assets/voices/{ax,tyris,gilius}/
- * - Smart local battle logic selects context-matched lines without back-to-back repeats
- * - Displays synced fantasy speech bubble over the hero's head
+ * Hero battle barks: plays recorded clips listed in assets/voices/manifest.json
+ * (keyed by hero id, then by combat event) and hands the matching text to the
+ * HUD as a subtitle. Each line has more than one recorded take; the same words
+ * are never spoken twice in a row, and never over a line that is still playing.
+ *
+ * Stage bosses speak on a second channel (manifest key `bosses`, then boss voice
+ * id, then intro | taunt | enrage | gloat). A boss line silences the hero, and the
+ * hero stays quiet until it has finished, so the two never talk over each other.
  */
 export class HeroVoiceEngine {
-    constructor(onBubble) {
-        this.onBubble = onBubble;
+    constructor(onSubtitle) {
+        this.onSubtitle = onSubtitle;
         this.enabled = true;
         this.manifest = null;
         this.audioCache = new Map();
         this.activeAudio = null;
         this.lastSpokeAt = 0;
-        this.recentFiles = [];
+        this.recentTexts = [];
+        this.bossAudio = null;
+        this.lastBossText = '';
 
         this.loadManifest();
     }
@@ -22,6 +28,7 @@ export class HeroVoiceEngine {
             const resp = await fetch('assets/voices/manifest.json');
             if (resp.ok) {
                 this.manifest = await resp.json();
+                this.preloadSelect();
             }
         } catch (err) {
             console.warn('Could not load voice manifest:', err);
@@ -35,7 +42,90 @@ export class HeroVoiceEngine {
             this.activeAudio.currentTime = 0;
             this.activeAudio = null;
         }
+        if (!this.enabled) this.stopBoss();
         return this.enabled;
+    }
+
+    bossSpeaking() {
+        const a = this.bossAudio;
+        return Boolean(a && !a.paused && !a.ended);
+    }
+
+    stopBoss() {
+        const a = this.bossAudio;
+        if (!a) return;
+        a.onended = null;
+        a.pause();
+        a.currentTime = 0;
+        this.bossAudio = null;
+    }
+
+    /** Fetch a boss's lines as the fight begins so the first taunt is not late. */
+    preloadBoss(voiceId) {
+        const bank = this.manifest && this.manifest.bosses && this.manifest.bosses[voiceId];
+        if (!bank) return;
+        for (const pool of Object.values(bank)) {
+            for (const item of pool) this.getAudio(item.file).load();
+        }
+    }
+
+    /**
+     * A boss speaks.
+     * @param {string} voiceId key under `bosses` in the manifest
+     * @param {string} event intro | taunt | enrage | gloat
+     * @param {string} speaker name shown with the subtitle
+     * @param {object} [o]
+     * @param {boolean} [o.force] cut off the boss's own line if one is playing
+     * @param {Function} [o.onEnd] called once the line has finished
+     * @returns {boolean} whether a line was started
+     */
+    speakBoss(voiceId, event, speaker, { force = false, onEnd = null } = {}) {
+        if (!this.enabled || !this.manifest) return false;
+        const bank = this.manifest.bosses && this.manifest.bosses[voiceId];
+        const pool = bank && bank[event];
+        if (!pool || !pool.length) return false;
+        if (this.bossSpeaking()) {
+            if (!force) return false;
+            this.stopBoss();
+        }
+        if (this.activeAudio && !this.activeAudio.paused && !this.activeAudio.ended) {
+            this.activeAudio.pause();
+            this.activeAudio.currentTime = 0;
+        }
+
+        const fresh = pool.filter((item) => item.text !== this.lastBossText);
+        const from = fresh.length ? fresh : pool;
+        const pick = from[Math.floor(Math.random() * from.length)];
+        this.lastBossText = pick.text;
+
+        const audio = this.getAudio(pick.file);
+        audio.volume = 1.0;
+        const length = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 1.2 + pick.text.length * 0.065;
+        if (this.onSubtitle) this.onSubtitle(pick.text, speaker, length + 0.6);
+
+        const done = () => {
+            audio.onended = null;
+            if (this.bossAudio === audio) this.bossAudio = null;
+            if (onEnd) onEnd();
+        };
+        this.bossAudio = audio;
+        audio.onended = done;
+        try {
+            audio.currentTime = 0;
+            // Refused playback (no user gesture yet) still shows the subtitle.
+            audio.play().catch(() => { if (audio.onended === done) done(); });
+        } catch {
+            done();
+        }
+        return true;
+    }
+
+    /** The lines heroes speak when picked on the title screen are fetched up front, so the first pick is not late. */
+    preloadSelect() {
+        for (const [id, bank] of Object.entries(this.manifest || {})) {
+            if (id === 'bosses' || !bank.select) continue;
+            for (const item of bank.select) this.getAudio(item.file).load();
+        }
     }
 
     getAudio(url) {
@@ -43,51 +133,57 @@ export class HeroVoiceEngine {
         if (!a) {
             a = new Audio(url);
             a.preload = 'auto';
-            a.volume = 0.92;
+            a.volume = 0.9;
             this.audioCache.set(url, a);
         }
         return a;
     }
 
     /**
-     * Local battle-logic voice selector: picks the right hero's realistic angry .wav
-     * clip for the current combat event without repeating recent clips or overlapping.
+     * Speak a line for a combat event, if the hero has something to say.
+     * @param {object} heroDef the hero (its `id` selects the voice bank)
+     * @param {string} event select | start | hit | kill | hurt | block | magic | whirlwind | boss
+     * @param {object} [o]
+     * @param {boolean} [o.interrupt] speak now, over whatever hero line is playing and however recent the last one
+     *   was: for the title screen, where each newly picked hero answers at once
      */
-    trigger(heroDef, event, { combo = 0, enemiesLeft = 1, priority = false } = {}) {
+    trigger(heroDef, event, { combo = 0, priority = false, interrupt = false } = {}) {
         if (!this.enabled || !heroDef || !this.manifest) return;
+        if (this.bossSpeaking()) return;
 
         const now = performance.now();
         const minGap = priority ? 2100 : 4100;
-        if (now - this.lastSpokeAt < minGap) return;
+        if (!interrupt && now - this.lastSpokeAt < minGap) return;
 
-        // Avoid cutting off a line that's still playing unless high-priority special event
+        // Never talk over a line that is still playing unless this one matters more.
         if (this.activeAudio && !this.activeAudio.paused && !this.activeAudio.ended) {
-            if (!priority) return;
+            if (!priority && !interrupt) return;
             this.activeAudio.pause();
             this.activeAudio.currentTime = 0;
         }
 
-        // Natural casual combat cadence on ordinary hits
+        // Ordinary hits only draw a remark now and then.
         if (!priority && event === 'hit' && combo < 3 && Math.random() > 0.42) return;
 
-        const heroBank = this.manifest[heroDef.id] || this.manifest.ax;
-        if (!heroBank) return;
-
-        // Local tactical event routing (e.g., high combo can also pull celebratory kill brags)
-        let pool = heroBank[event] || heroBank.hit || [];
-        if (event === 'hit' && combo >= 5 && heroBank.kill) {
-            pool = [...pool, ...heroBank.kill];
-        }
+        const bank = this.manifest[heroDef.id];
+        if (!bank) return;
+        // a hero with no line for being picked says nothing, not a battle cry
+        let pool = bank[event] || (event === 'select' ? [] : bank.hit) || [];
+        if (event === 'hit' && combo >= 5 && bank.kill) pool = [...pool, ...bank.kill];
         if (!pool.length) return;
 
-        const fresh = pool.filter((item) => !this.recentFiles.includes(item.file));
-        const pick = (fresh.length ? fresh : pool)[Math.floor(Math.random() * (fresh.length ? fresh.length : pool.length))];
+        const fresh = pool.filter((item) => !this.recentTexts.includes(item.text));
+        // a short pool (the three lines for being picked) runs out of fresh lines: still never the same one twice running
+        const last = this.recentTexts[this.recentTexts.length - 1];
+        const notLast = pool.filter((item) => item.text !== last);
+        const from = fresh.length ? fresh : notLast.length ? notLast : pool;
+        const pick = from[Math.floor(Math.random() * from.length)];
 
-        this.recentFiles.push(pick.file);
-        if (this.recentFiles.length > 6) this.recentFiles.shift();
+        this.recentTexts.push(pick.text);
+        if (this.recentTexts.length > 5) this.recentTexts.shift();
         this.lastSpokeAt = now;
 
-        if (this.onBubble) this.onBubble(pick.text);
+        if (this.onSubtitle) this.onSubtitle(pick.text);
 
         try {
             const audio = this.getAudio(pick.file);
@@ -95,7 +191,7 @@ export class HeroVoiceEngine {
             this.activeAudio = audio;
             audio.play().catch(() => {});
         } catch {
-            // Ignore autoplay restriction before first user gesture
+            // Playback can be refused before the first user gesture; the subtitle still shows.
         }
     }
 }

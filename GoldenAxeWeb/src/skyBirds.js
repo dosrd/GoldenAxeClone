@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { VirtualLight } from './render/lights.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { ROAD_MIN_Z, ROAD_MAX_Z } from './world.js';
+import { withRetry } from './loadRetry.js';
 
 const birdLoader = new GLTFLoader();
 let cachedBirdGltf = null;
@@ -9,10 +11,11 @@ let birdLoadPromise = null;
 export function preloadSkyBirdModel() {
     if (cachedBirdGltf) return Promise.resolve(cachedBirdGltf);
     if (!birdLoadPromise) {
-        birdLoadPromise = birdLoader.loadAsync('assets/models/Stork.glb').then((gltf) => {
+        birdLoadPromise = withRetry(() => birdLoader.loadAsync('assets/models/Stork.glb')).then((gltf) => {
             cachedBirdGltf = gltf;
             return gltf;
         });
+        birdLoadPromise.catch(() => { birdLoadPromise = null; });
     }
     return birdLoadPromise;
 }
@@ -91,7 +94,7 @@ export class SkyFirebird {
         this.modelReady = false;
 
         // Warm airborne fire-phoenix aura light
-        this.light = new THREE.PointLight(0xff5e18, 18, 10, 1.65);
+        this.light = new VirtualLight(0xff5e18, 18, 10, 1.65);
         this.light.position.set(0, -0.25, 0);
         this.birdGroup.add(this.light);
 
@@ -170,7 +173,7 @@ export class SkyFirebird {
             color: this.telegraphTimer > 0 ? 0xffe878 : 0xff7420,
             transparent: true,
             opacity: 0.85,
-            blending: THREE.AdditiveBlending,
+            blending: THREE.AdditiveBlending, fog: false,
             depthWrite: false,
         });
         const sp = new THREE.Sprite(mat);

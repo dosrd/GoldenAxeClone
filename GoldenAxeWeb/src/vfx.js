@@ -1,12 +1,40 @@
 import * as THREE from 'three';
+import { VirtualLight } from './render/lights.js';
+import { tickFire, makeFlame, firePalette, getRuneCircleTexture, getGlowTexture, getScorchTexture, getStripTexture } from './fireFx.js';
 
 /**
- * 3D Combat VFX Engine:
- * - Curved glowing HDR weapon slash crescents
- * - Metallic impact sparks, dust puffs, and 3 distinct Hero Magic storms
- *   (Volcano lava pillars, Dragon Firestorm, Thunder Lightning bolts)
- * - Dynamic temporary point lights + glowing 3D pickups
+ * Combat effects: weapon trails, impact sparks, shockwaves, warning rings,
+ * the heroes' arts, enemy projectiles, boss danger zones and pickups.
+ *
+ * Lights here are VirtualLights (see render/lights.js): they never change the
+ * number of real lights in the scene, so spawning an effect cannot trigger a
+ * shader rebuild.
  */
+function disposeTree(obj) {
+    obj.traverse((o) => {
+        // Geometry shared between effects (flame quads) outlives any one of them.
+        if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
+        const m = o.material;
+        if (Array.isArray(m)) m.forEach((x) => x.dispose());
+        else if (m) m.dispose();
+    });
+}
+
+// How bright an enemy's cut is, from the inner edge of its arc to the outer: soft on both sides, hottest near the rim.
+const CUT = [0, 0.05, 0.18, 0.45, 1, 0];
+
+/** The arc of an enemy's cut. It thins out towards both ends, where a plain ring would be chopped off. */
+function softArc(inner, outer, start, length, n = 24) {
+    const geo = new THREE.RingGeometry(inner, outer, n, CUT.length - 1, start, length);
+    const shade = [];
+    for (const across of CUT) for (let i = 0; i <= n; i++) {
+        const v = across * Math.sin((Math.PI * i) / n) ** 1.4;
+        shade.push(v, v, v);
+    }
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(shade, 3));
+    return geo;
+}
+
 export class VfxManager {
     constructor(scene) {
         this.scene = scene;
@@ -17,11 +45,37 @@ export class VfxManager {
         this.projectiles = [];
         this.heroProjectiles = [];
         this.bossMagicZones = [];
+
+        // One flame and one glow sprite live for the whole session, out of sight below the
+        // ground, so their shaders are built during a chapter's warm-up, not on the first cast.
+        const pilot = makeFlame({ width: 0.01, height: 0.01 });
+        pilot.position.set(0, -40, 0);
+        const pilotGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: getGlowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, opacity: 0.01,
+        }));
+        pilotGlow.position.set(0, -40, 0);
+        pilotGlow.scale.setScalar(0.01);
+        this.scene.add(pilot, pilotGlow);
+        // The same for every kind of unlit surface the effects use: a shader is thrown away with the last
+        // material that uses it, and building it again in the middle of a fight costs a tenth of a second.
+        const speck = new THREE.PlaneGeometry(0.01, 0.01);
+        const kinds = ['map', 'alphaMap'].map((slot) => new THREE.SpriteMaterial({ [slot]: getGlowTexture(), transparent: true, depthWrite: false }));
+        for (const side of [THREE.FrontSide, THREE.DoubleSide]) for (const fog of [false, true]) {
+            for (const map of [null, getGlowTexture()]) kinds.push(new THREE.MeshBasicMaterial({ map, side, fog, transparent: true, depthWrite: false }));
+            kinds.push(new THREE.MeshBasicMaterial({ side, fog }));
+        }
+        kinds.push(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, fog: false, transparent: true, depthWrite: false }));
+        for (const mat of kinds) {
+            const o = mat.isSpriteMaterial ? new THREE.Sprite(mat) : new THREE.Mesh(speck, mat);
+            o.position.set(0, -40, 0);
+            o.scale.setScalar(0.01);
+            this.scene.add(o);
+        }
     }
 
     clear() {
         for (const fx of this.active) {
-            if (fx.obj) this.group.remove(fx.obj);
+            if (fx.obj) { this.group.remove(fx.obj); disposeTree(fx.obj); }
             if (fx.light) this.group.remove(fx.light);
         }
         this.active = [];
@@ -30,7 +84,7 @@ export class VfxManager {
         }
         this.pickups = [];
         for (const pr of this.projectiles) {
-            if (pr.obj) this.group.remove(pr.obj);
+            if (pr.obj) { this.group.remove(pr.obj); disposeTree(pr.obj); }
             if (pr.warnRing) this.group.remove(pr.warnRing);
             if (pr.light) this.group.remove(pr.light);
         }
@@ -41,7 +95,7 @@ export class VfxManager {
         }
         this.heroProjectiles = [];
         for (const z of this.bossMagicZones) {
-            if (z.group) this.group.remove(z.group);
+            if (z.group) { this.group.remove(z.group); disposeTree(z.group); }
             if (z.light) this.group.remove(z.light);
         }
         this.bossMagicZones = [];
@@ -53,21 +107,32 @@ export class VfxManager {
         arcGroup.position.set(pos.x + dir * 1.1, pos.y + 1.45, pos.z + 0.15);
 
         const isSpin = type === 'spin';
-        const innerR = isSpin ? 1.45 : 1.05;
-        const outerR = isSpin ? 2.55 : 1.95;
-        const thetaLen = isSpin ? Math.PI * 1.92 : Math.PI * 0.85;
-        const geo = new THREE.RingGeometry(innerR, outerR, 20, 1, -thetaLen * 0.45, thetaLen);
+        // The backhand cut is a flat sweep about the fighter: from the off side, across the front, round behind.
+        const isBackhand = type === 'backhand';
+        // (a thin trail of the blade's tip: part of it passes between the fighter and the camera)
+        const innerR = isSpin ? 1.45 : isBackhand ? 1.95 : 1.05;
+        const outerR = isSpin ? 2.55 : isBackhand ? 2.5 : 1.95;
+        const thetaLen = isSpin ? Math.PI * 1.92 : isBackhand ? Math.PI * 1.2 : Math.PI * 0.85;
+        if (isBackhand) arcGroup.position.set(pos.x + dir * 0.25, pos.y + 1.68, pos.z);
+        const isFoe = type === 'foe';
+        const geo = isFoe
+            ? softArc(innerR, outerR, -thetaLen * 0.45, thetaLen)
+            : new THREE.RingGeometry(innerR, outerR, 20, 1, isBackhand ? -Math.PI * 0.82 : -thetaLen * 0.45, thetaLen);
         const mat = new THREE.MeshBasicMaterial({
             color: colorHex,
+            vertexColors: isFoe,
             transparent: true,
             opacity: 0.9,
-            blending: THREE.AdditiveBlending,
+            blending: THREE.AdditiveBlending, fog: false,
             side: THREE.DoubleSide,
             depthWrite: false,
         });
         const mesh = new THREE.Mesh(geo, mat);
         if (isSpin) {
             mesh.rotation.x = -Math.PI / 2;
+        } else if (isBackhand) {
+            mesh.rotation.x = -Math.PI / 2;
+            if (!facingRight) arcGroup.rotation.y = Math.PI;
         } else if (type === 'attack3') {
             mesh.rotation.y = facingRight ? 0.2 : Math.PI - 0.2;
         } else if (type === 'attack2') {
@@ -83,9 +148,10 @@ export class VfxManager {
         this.active.push({
             obj: arcGroup,
             mat,
-            life: isSpin ? 0.34 : 0.18,
-            maxLife: isSpin ? 0.34 : 0.18,
-            spinSpeed: isSpin ? dir * 14 : dir * 4.5,
+            life: isSpin ? 0.34 : isBackhand ? 0.22 : 0.18,
+            maxLife: isSpin ? 0.34 : isBackhand ? 0.22 : 0.18,
+            spinSpeed: isSpin ? dir * 14 : isBackhand ? -7 : dir * 4.5,
+            maxOpacity: isBackhand ? 0.6 : 1,
         });
     }
 
@@ -99,7 +165,7 @@ export class VfxManager {
                 color: sprint ? 0xff9a2e : 0xffe066,
                 transparent: true,
                 opacity: 0.9,
-                blending: THREE.AdditiveBlending,
+                blending: THREE.AdditiveBlending, fog: false,
                 side: THREE.DoubleSide,
                 depthWrite: false,
             })
@@ -127,7 +193,7 @@ export class VfxManager {
             color: colorHex,
             transparent: true,
             opacity: 1,
-            blending: THREE.AdditiveBlending,
+            blending: THREE.AdditiveBlending, fog: false,
             depthWrite: false,
         });
 
@@ -140,7 +206,7 @@ export class VfxManager {
             vels.push(new THREE.Vector3(Math.cos(ang) * spd, 2.2 + Math.random() * 4.5, Math.sin(ang) * spd));
         }
 
-        const light = new THREE.PointLight(colorHex, heavy ? 28 : 14, heavy ? 9 : 6, 1.8);
+        const light = new VirtualLight(colorHex, heavy ? 28 : 14, heavy ? 9 : 6, 1.8);
         light.position.copy(pos).add(new THREE.Vector3(0, 0.3, 0.8));
         this.group.add(particles);
         this.group.add(light);
@@ -157,9 +223,95 @@ export class VfxManager {
         });
     }
 
+    /** Expanding ground ring for slams, landings and parries. */
+    spawnShockwave(pos, radius = 3.2, colorHex = 0xffb060, life = 0.42) {
+        const ring = new THREE.Mesh(
+            new THREE.RingGeometry(0.72, 1.0, 48),
+            new THREE.MeshBasicMaterial({
+                color: colorHex,
+                transparent: true,
+                opacity: 1,
+                blending: THREE.AdditiveBlending, fog: false,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+            })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(pos.x, 0.06, pos.z);
+        this.group.add(ring);
+        const light = new VirtualLight(colorHex, 30, radius * 2.6, 1.7);
+        light.position.set(pos.x, 0.9, pos.z + 0.6);
+        this.group.add(light);
+        this.active.push({ obj: ring, mat: ring.material, growTo: radius, light, baseLight: 30, life, maxLife: life });
+    }
+
+    /** Pulsing disc on the ground that warns of an incoming area attack. */
+    spawnGroundTell(pos, radius = 3.2, dur = 0.8, colorHex = 0xff4a20) {
+        const g = new THREE.Group();
+        const mat = new THREE.MeshBasicMaterial({
+            color: colorHex,
+            transparent: true,
+            opacity: 0,
+            blending: THREE.AdditiveBlending, fog: false,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+        });
+        const disc = new THREE.Mesh(new THREE.CircleGeometry(radius, 48), mat);
+        const rim = new THREE.Mesh(new THREE.RingGeometry(radius * 0.94, radius, 64), mat);
+        rim.position.z = 0.01;
+        disc.scale.setScalar(0.55);
+        g.add(disc, rim);
+        g.rotation.x = -Math.PI / 2;
+        g.position.set(pos.x, 0.05, pos.z);
+        this.group.add(g);
+        this.active.push({ obj: g, mat, fadeIn: 0.25, maxOpacity: 0.5, life: dur, maxLife: dur });
+        return g;
+    }
+
     /**
-     * Metallic golden spark cone bursting off the hero's shield on a successful front block!
+     * The same warning for a blow along a line: a strip `length` by `width` metres that starts at `from` and runs
+     * off at world angle `angle` (0 along +X, growing toward the camera). It fills from `from` outward, and is full
+     * when the blow comes.
      */
+    spawnStripTell(from, angle, length, width, dur = 0.8, colorHex = 0xff4a20) {
+        const g = new THREE.Group();
+        const strip = (opacity) => {
+            const m = new THREE.Mesh(
+                new THREE.PlaneGeometry(1, width).translate(0.5, 0, 0),
+                new THREE.MeshBasicMaterial({
+                    map: getStripTexture(), color: colorHex, transparent: true, opacity, depthWrite: false,
+                    blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide,
+                })
+            );
+            m.rotation.x = -Math.PI / 2;
+            m.scale.x = length;
+            g.add(m);
+            return m;
+        };
+        const outline = strip(0);
+        const fill = strip(0);
+        fill.position.y = 0.008;
+        g.rotation.y = -angle;
+        g.position.set(from.x, (from.y || 0) + 0.05, from.z);
+        this.group.add(g);
+        this.active.push({
+            obj: g, keepOpacity: true, life: dur, maxLife: dur,
+            tick: (dt, age) => {
+                outline.material.opacity = Math.min(1, age / 0.2) * (0.5 + 0.12 * Math.sin(age * dur * 26));
+                fill.material.opacity = 0.75 * Math.min(1, age / 0.1);
+                fill.scale.x = Math.max(0.01, length * Math.min(1, age * 1.04));
+            },
+        });
+        return g;
+    }
+
+    /** Take a warning off the ground early: the blow it stood for is not coming. */
+    dropTell(tell) {
+        const fx = this.active.find((a) => a.obj === tell);
+        if (fx) fx.life = Math.min(fx.life, 1e-3);
+    }
+
+    /** Spark cone off a shield on a successful block. */
     spawnBlockSparks(pos, facingRight) {
         const dir = facingRight ? 1 : -1;
         const shieldPt = pos.clone().add(new THREE.Vector3(dir * 0.72, 1.38, 0.22));
@@ -171,7 +323,7 @@ export class VfxManager {
                 color: 0xfff0a8,
                 transparent: true,
                 opacity: 0.95,
-                blending: THREE.AdditiveBlending,
+                blending: THREE.AdditiveBlending, fog: false,
                 side: THREE.DoubleSide,
                 depthWrite: false,
             })
@@ -188,121 +340,480 @@ export class VfxManager {
         });
     }
 
-    spawnMagicStorm(centerPos, element, targets, tierPower = 1.0) {
-        const col = element === 'lightning' ? 0x55d8ff : element === 'starfall' ? 0x38f298 : element === 'fire' ? 0xff3b14 : 0xff7a14;
-        const coreCol = element === 'lightning' ? 0xd8f8ff : element === 'starfall' ? 0xeeffbe : 0xfff2a0;
+    // =====================================================================
+    // Hero magic: four forms, three strengths
+    // =====================================================================
 
-        // Double expanding cataclysm shockwave rings
-        for (let w = 0; w < 2; w++) {
-            const ring = new THREE.Mesh(
-                new THREE.RingGeometry(0.45, 1.65 + tierPower * 0.55, 36),
-                new THREE.MeshBasicMaterial({
-                    color: w === 0 ? coreCol : col,
-                    transparent: true,
-                    opacity: 0.96,
-                    blending: THREE.AdditiveBlending,
-                    side: THREE.DoubleSide,
-                    depthWrite: false,
-                })
-            );
-            ring.rotation.x = -Math.PI / 2;
-            ring.position.set(centerPos.x, 0.08 + w * 0.14, centerPos.z);
-            this.group.add(ring);
-            this.active.push({
-                obj: ring,
-                mat: ring.material,
-                expandSpeed: (w === 0 ? 14.5 : 10.0) + tierPower * 5.0,
-                life: 1.05 + w * 0.2,
-                maxLife: 1.05 + w * 0.2,
+    /** Hold back the last `n` effects that were spawned until `delay` seconds from now. */
+    delayLast(n, delay) {
+        if (delay <= 0) return;
+        for (let i = this.active.length - n; i < this.active.length; i++) {
+            const fx = this.active[i];
+            if (!fx) continue;
+            fx.delay = delay;
+            if (fx.obj) fx.obj.visible = false;
+            if (fx.light) fx.light.intensity = 0;
+        }
+    }
+
+    /** Loose particles thrown outward: sparks when additive, dust and rubble when not. */
+    burst(pos, { color = 0xffffff, count = 10, speed = 3, up = 3, gravity = 12, size = 0.1, life = 0.5, additive = true, opacity = 1 } = {}) {
+        const g = new THREE.Group();
+        g.position.copy(pos);
+        const geo = additive ? new THREE.OctahedronGeometry(size, 0) : new THREE.DodecahedronGeometry(size, 0);
+        const mat = new THREE.MeshBasicMaterial({
+            color, transparent: true, opacity, depthWrite: false, fog: !additive,
+            blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+        });
+        const vels = [];
+        for (let i = 0; i < count; i++) {
+            const m = new THREE.Mesh(geo, mat);
+            m.rotation.set(Math.random() * 3, Math.random() * 3, 0);
+            g.add(m);
+            const a = Math.random() * Math.PI * 2;
+            const sp = speed * (0.5 + Math.random());
+            vels.push(new THREE.Vector3(Math.cos(a) * sp, up * (0.4 + Math.random()), Math.sin(a) * sp * 0.6));
+        }
+        this.group.add(g);
+        this.active.push({ obj: g, mat, vels, gravity, life, maxLife: life, maxOpacity: opacity });
+    }
+
+    /**
+     * @param {'lightning'|'fire'|'stones'|'whirlwind'|'arrows'} form
+     * @param {THREE.Vector3} center the caster
+     * @param {{pos: THREE.Vector3, delay: number}[]} strikes where and when each blow lands
+     * @param {number} level 1-3: how much of the field the spell fills
+     * @param {number} reach how far the spell extends from the caster
+     */
+    spawnArt(form, center, strikes, level, reach) {
+        const tint = { lightning: 0x8fdcff, fire: 0xff8a30, stones: 0xd8b888, whirlwind: 0xc8f0ff, arrows: 0xb4dc5a }[form] || 0xffffff;
+        this.spawnShockwave(center, 2.2 + level * 0.9, tint, 0.45);
+
+        // Extra blows that land on empty ground, so a stronger cast fills more of the field.
+        const all = strikes.map((st) => ({ pos: st.pos, delay: st.delay }));
+        const extras = form === 'whirlwind' ? 0 : 1 + level * 2;
+        for (let i = 0; i < extras; i++) {
+            all.push({
+                pos: new THREE.Vector3(center.x + (Math.random() * 2 - 1) * reach, 0, (Math.random() * 2 - 1) * 2.8),
+                delay: 0.25 + Math.random() * 0.6,
             });
         }
 
-        const flashLight = new THREE.PointLight(col, 95 + tierPower * 55, 34, 1.3);
-        flashLight.position.set(centerPos.x, 4.2, centerPos.z + 2.5);
-        this.group.add(flashLight);
-        this.active.push({
-            light: flashLight,
-            baseLight: 95 + tierPower * 55,
-            life: 1.15,
-            maxLife: 1.15,
-        });
-
-        // Towering double-layered incandescent elemental pillars / thunderbolts at every target!
-        const strikePoints =
-            targets.length > 0
-                ? targets.map((t) => t.pos)
-                : [
-                      centerPos.clone().add(new THREE.Vector3(3.2, 0, 0)),
-                      centerPos.clone().add(new THREE.Vector3(-3.2, 0, 0)),
-                  ];
-        for (const pt of strikePoints) {
-            const outerGeo =
-                element === 'lightning'
-                    ? new THREE.CylinderGeometry(0.24 * tierPower, 0.52 * tierPower, 15, 6)
-                    : new THREE.CylinderGeometry(1.15 * tierPower, 0.45 * tierPower, 9.2, 12, 1, true);
-            const innerGeo =
-                element === 'lightning'
-                    ? new THREE.CylinderGeometry(0.10 * tierPower, 0.22 * tierPower, 15, 6)
-                    : new THREE.CylinderGeometry(0.52 * tierPower, 0.20 * tierPower, 8.8, 10, 1, true);
-
-            const outerMat = new THREE.MeshBasicMaterial({
-                color: col,
-                transparent: true,
-                opacity: 0.92,
-                blending: THREE.AdditiveBlending,
-                side: THREE.DoubleSide,
-                depthWrite: false,
-            });
-            const innerMat = new THREE.MeshBasicMaterial({
-                color: coreCol,
-                transparent: true,
-                opacity: 0.96,
-                blending: THREE.AdditiveBlending,
-                side: THREE.DoubleSide,
-                depthWrite: false,
-            });
-
-            const grp = new THREE.Group();
-            grp.add(new THREE.Mesh(outerGeo, outerMat), new THREE.Mesh(innerGeo, innerMat));
-            grp.position.set(pt.x, element === 'lightning' ? 7.2 : 4.4, pt.z);
-            this.group.add(grp);
-            this.active.push({
-                obj: grp,
-                mat: outerMat,
-                spinSpeed: 10,
-                life: 0.95,
-                maxLife: 0.95,
-            });
-            this.spawnHitBurst(new THREE.Vector3(pt.x, 1.5, pt.z), col, true);
-            this.spawnHitBurst(new THREE.Vector3(pt.x, 2.2, pt.z), coreCol, true);
+        if (form === 'lightning') {
+            for (const st of all) this.artBolt(st.pos, st.delay, 0.8 + level * 0.2);
+        } else if (form === 'fire') {
+            for (const st of all) this.artFireball(st.pos, st.delay, 0.8 + level * 0.15);
+        } else if (form === 'stones') {
+            for (const st of all) this.artBoulder(st.pos, st.delay, 0.8 + level * 0.15);
+        } else if (form === 'whirlwind') {
+            this.artTwister(center, 1, reach, level);
+            this.artTwister(center, -1, reach, level);
+        } else if (form === 'arrows') {
+            for (const st of all) this.artArrowRain(st.pos, st.delay, 0.8 + level * 0.15);
         }
     }
 
     /**
-     * Death Adder's signature rolling fire wave (death_adder_fire.char).
+     * A flight of dark arrows dropping steeply on one spot. The last of them lands dead on it at `delay`,
+     * with the blow; the rest fall round it a moment earlier and all stand in the ground for a while.
+     */
+    artArrowRain(pos, delay, scale) {
+        const flight = 0.30;
+        const stand = 0.95;                       // how long a spent arrow stays planted
+        const life = flight + stand;
+        const count = 4 + Math.round(scale * 2);
+        const down = new THREE.Vector3(0, -1, 0);
+        for (let i = 0; i < count; i++) {
+            const last = i === count - 1;
+            const arrow = new THREE.Group();
+            const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.2, 6),
+                new THREE.MeshStandardMaterial({ color: 0x2c2118, roughness: 0.85, metalness: 0.05 }));
+            const head = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.16, 6),
+                new THREE.MeshStandardMaterial({ color: 0xaab4ae, roughness: 0.35, metalness: 0.9 }));
+            head.rotation.x = Math.PI;
+            head.position.y = -0.68;
+            const vanes = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.26, 4),
+                new THREE.MeshStandardMaterial({ color: 0x9ad85a, emissive: 0x3c7a1c, emissiveIntensity: 0.9, roughness: 0.7 }));
+            vanes.position.y = 0.48;
+            arrow.add(shaft, head, vanes);
+            arrow.traverse((c) => { if (c.isMesh) c.castShadow = true; });
+
+            const spread = last ? 0 : 1;
+            const to = new THREE.Vector3(pos.x + (Math.random() - 0.5) * 1.7 * scale * spread, 0.42, pos.z + (Math.random() - 0.5) * 1.2 * scale * spread);
+            const from = new THREE.Vector3(to.x - 2.4 - Math.random() * 0.8, 12.5, to.z - 0.5);
+            arrow.quaternion.setFromUnitVectors(down, to.clone().sub(from).normalize());
+            arrow.position.copy(from);
+            this.group.add(arrow);
+
+            let landed = false;
+            this.active.push({
+                obj: arrow, keepOpacity: true, life, maxLife: life,
+                tick: (dt, age) => {
+                    const k = Math.min(1, (age * life) / flight);
+                    if (k < 1) { arrow.position.lerpVectors(from, to, k); return; }
+                    if (!landed) {
+                        landed = true;
+                        arrow.position.copy(to);
+                        const at = new THREE.Vector3(to.x, 0.1, to.z);
+                        this.burst(at, { color: 0x8a7a5c, count: 4, speed: 2.0, up: 2.4, gravity: 12, size: 0.13, life: 0.5, additive: false, opacity: 0.45 });
+                        if (last) {
+                            this.spawnShockwave(pos, 1.9 * scale, 0xb4dc5a, 0.34);
+                            this.burst(new THREE.Vector3(pos.x, 0.9, pos.z), { color: 0xd6ff9a, count: 9, speed: 3.6, up: 3.2, gravity: 9, size: 0.09, life: 0.45 });
+                        }
+                    }
+                    // near the end the shaft sinks out of sight
+                    const left = (1 - age) * life;
+                    if (left < 0.25) arrow.position.y = to.y - (1 - left / 0.25) * 1.3;
+                },
+            });
+            // the others come down a little ahead of the one that carries the blow
+            const early = last ? 0 : 0.04 + Math.random() * 0.18;
+            this.delayLast(1, Math.max(0, delay - flight - early));
+        }
+    }
+
+    artBolt(pos, delay, scale) {
+        // A jagged path from the clouds to the ground, drawn as camera-facing ribbons.
+        const path = (from, to, n, jitter) => {
+            const pts = [];
+            for (let i = 0; i <= n; i++) {
+                const k = i / n;
+                const j = i === 0 || i === n ? 0 : (Math.random() - 0.5) * jitter;
+                pts.push(new THREE.Vector3(from.x + (to.x - from.x) * k + j, from.y + (to.y - from.y) * k, to.z));
+            }
+            return pts;
+        };
+        const main = path(new THREE.Vector3(pos.x + (Math.random() - 0.5) * 5, 15, pos.z), new THREE.Vector3(pos.x, 0, pos.z), 12, 1.5);
+        // One or two forks that split off part-way down and die out in the air.
+        const forks = [];
+        for (let f = 0; f < 2; f++) {
+            const at = main[3 + Math.floor(Math.random() * 5)];
+            forks.push(path(at, new THREE.Vector3(at.x + (Math.random() - 0.5) * 6, at.y - 2.5 - Math.random() * 3, pos.z), 5, 0.9));
+        }
+        const ribbon = (w) => {
+            const verts = [];
+            const add = (pts, width) => {
+                for (let i = 0; i < pts.length - 1; i++) {
+                    const a = pts[i];
+                    const b = pts[i + 1];
+                    verts.push(a.x - width, a.y, a.z, a.x + width, a.y, a.z, b.x + width, b.y, b.z, a.x - width, a.y, a.z, b.x + width, b.y, b.z, b.x - width, b.y, b.z);
+                }
+            };
+            add(main, w);
+            for (const fk of forks) add(fk, w * 0.5);
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+            return geo;
+        };
+        const mk = (r, g, b) => {
+            const m = new THREE.MeshBasicMaterial({ transparent: true, opacity: 1, blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide, depthWrite: false });
+            m.color.setRGB(r, g, b); // brighter than white so the bloom catches it
+            return m;
+        };
+        const glowMat = mk(0.25, 0.7, 1.5);
+        const coreMat = mk(2.4, 2.7, 3.2);
+        const grp = new THREE.Group();
+        grp.add(new THREE.Mesh(ribbon(0.13 * scale), glowMat), new THREE.Mesh(ribbon(0.04 * scale), coreMat));
+        this.group.add(grp);
+        const light = new VirtualLight(0x9fdcff, 120, 16, 1.5);
+        light.position.set(pos.x, 2.2, pos.z + 1.2);
+        this.group.add(light);
+        this.active.push({
+            obj: grp, mat: glowMat, keepOpacity: true, light, baseLight: 120, life: 0.34, maxLife: 0.34,
+            tick: (dt, age) => {
+                const flick = age > 0.7 ? (1 - age) / 0.3 : 0.55 + Math.random() * 0.45;
+                glowMat.opacity = flick;
+                coreMat.opacity = flick;
+            },
+        });
+        this.spawnShockwave(pos, 1.5 * scale, 0x9fe4ff, 0.3);
+        this.burst(new THREE.Vector3(pos.x, 0.3, pos.z), { color: 0xbfeaff, count: 9, speed: 4.5, up: 5, size: 0.07, life: 0.4 });
+        this.delayLast(3, delay);
+    }
+
+    artFireball(pos, delay, scale) {
+        const flight = 0.42;
+        const from = new THREE.Vector3(pos.x - 5.5 + (Math.random() - 0.5) * 3, 12, pos.z - 0.6);
+        const to = new THREE.Vector3(pos.x, 0.35, pos.z);
+        const grp = new THREE.Group();
+        const coreMat = new THREE.MeshBasicMaterial({ fog: false });
+        coreMat.color.setRGB(3.2, 1.9, 0.6);
+        const haloMat = new THREE.MeshBasicMaterial({ color: 0xff6a1c, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, fog: false, depthWrite: false });
+        grp.add(new THREE.Mesh(new THREE.SphereGeometry(0.3 * scale, 12, 10), coreMat));
+        grp.add(new THREE.Mesh(new THREE.SphereGeometry(0.62 * scale, 12, 10), haloMat));
+        // Tail: fading puffs strung out behind the head.
+        const back = from.clone().sub(to).normalize();
+        for (let i = 1; i <= 5; i++) {
+            const puff = new THREE.Mesh(new THREE.SphereGeometry((0.5 - i * 0.07) * scale, 8, 6), haloMat);
+            puff.position.copy(back).multiplyScalar(i * 0.5 * scale);
+            grp.add(puff);
+        }
+        grp.position.copy(from);
+        this.group.add(grp);
+        const light = new VirtualLight(0xff7a28, 70, 13, 1.6);
+        grp.add(light);
+        this.active.push({
+            obj: grp, keepOpacity: true, life: flight, maxLife: flight,
+            tick: (dt, age) => grp.position.lerpVectors(from, to, age),
+            onEnd: () => {
+                const at = new THREE.Vector3(pos.x, 0.5, pos.z);
+                this.spawnShockwave(pos, 2.5 * scale, 0xff7a28, 0.4);
+                this.burst(at, { color: 0xffb040, count: 16, speed: 5.5, up: 6, size: 0.12, life: 0.55 });
+                this.burst(at, { color: 0x3a2c28, count: 8, speed: 2.2, up: 3.5, gravity: 2, size: 0.3, life: 0.8, additive: false, opacity: 0.45 });
+                const blast = new THREE.Mesh(new THREE.SphereGeometry(0.6, 14, 10), new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, fog: false, depthWrite: false }));
+                blast.material.color.setRGB(2.4, 1.2, 0.35);
+                blast.position.copy(at);
+                this.group.add(blast);
+                this.active.push({ obj: blast, mat: blast.material, life: 0.28, maxLife: 0.28, tick: (d, a) => blast.scale.setScalar(1 + a * 2.0 * scale) });
+            },
+        });
+        this.delayLast(1, Math.max(0, delay - flight));
+    }
+
+    artBoulder(pos, delay, scale) {
+        const flight = 0.5;
+        const r = (0.5 + Math.random() * 0.3) * scale;
+        const rock = new THREE.Mesh(
+            new THREE.DodecahedronGeometry(r, 0),
+            new THREE.MeshStandardMaterial({ color: 0x6f665c, roughness: 1, metalness: 0, flatShading: true })
+        );
+        rock.castShadow = true;
+        const drift = (Math.random() - 0.5) * 2.4;
+        const from = new THREE.Vector3(pos.x + drift, 13, pos.z);
+        const to = new THREE.Vector3(pos.x, r * 0.5, pos.z);
+        rock.position.copy(from);
+        const spin = new THREE.Vector3(Math.random() * 8 - 4, Math.random() * 8 - 4, Math.random() * 8 - 4);
+        this.group.add(rock);
+        this.active.push({
+            obj: rock, keepOpacity: true, life: flight, maxLife: flight,
+            tick: (dt, age) => {
+                rock.position.lerpVectors(from, to, age * age); // accelerating fall
+                rock.rotation.x += spin.x * dt;
+                rock.rotation.y += spin.y * dt;
+                rock.rotation.z += spin.z * dt;
+            },
+            onEnd: () => {
+                const at = new THREE.Vector3(pos.x, 0.25, pos.z);
+                this.spawnShockwave(pos, 2.2 * scale, 0xd8b888, 0.38);
+                this.burst(at, { color: 0x6f665c, count: 9, speed: 4.5, up: 5.5, gravity: 17, size: 0.2 * scale, life: 0.85, additive: false });
+                this.burst(at, { color: 0xb8a48a, count: 10, speed: 3.2, up: 2.4, gravity: 1.5, size: 0.42, life: 0.9, additive: false, opacity: 0.4 });
+            },
+        });
+        this.delayLast(1, Math.max(0, delay - flight));
+    }
+
+    getWindTexture() {
+        if (this.windTex) return this.windTex;
+        const c = document.createElement('canvas');
+        c.width = 256;
+        c.height = 256;
+        const ctx = c.getContext('2d');
+        ctx.lineCap = 'round';
+        for (let i = 0; i < 26; i++) {
+            const y = Math.random() * 256;
+            const x = Math.random() * 256;
+            const len = 60 + Math.random() * 120;
+            ctx.strokeStyle = `rgba(255,255,255,${0.12 + Math.random() * 0.35})`;
+            ctx.lineWidth = 2 + Math.random() * 7;
+            // Draw each streak three times so it wraps cleanly around the funnel.
+            for (const ox of [-256, 0, 256]) {
+                ctx.beginPath();
+                ctx.moveTo(x + ox, y);
+                ctx.lineTo(x + ox + len, y - len * 0.22);
+                ctx.stroke();
+            }
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        this.windTex = tex;
+        return tex;
+    }
+
+    artTwister(center, dir, reach, level) {
+        const speed = 11;
+        const life = reach / speed + 0.25;
+        const h = 4.2 + level * 0.7;
+        const grp = new THREE.Group();
+        const mk = (opacity) => new THREE.MeshBasicMaterial({
+            map: this.getWindTexture(), color: 0xd4f2ff, transparent: true, opacity,
+            blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide, depthWrite: false,
+        });
+        const outerMat = mk(0.75);
+        const outer = new THREE.Mesh(new THREE.CylinderGeometry(1.5 + level * 0.25, 0.28, h, 24, 6, true), outerMat);
+        const inner = new THREE.Mesh(new THREE.CylinderGeometry(0.85 + level * 0.15, 0.14, h * 0.94, 18, 6, true), mk(0.9));
+        outer.position.y = h / 2;
+        inner.position.y = h * 0.47;
+        inner.rotation.y = 2.1;
+        grp.add(outer, inner);
+        // Debris caught in the funnel.
+        const bits = [];
+        const bitMat = new THREE.MeshBasicMaterial({ color: 0x8a7a64, transparent: true, opacity: 0.9 });
+        for (let i = 0; i < 14; i++) {
+            const m = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.05, 0.16), bitMat);
+            grp.add(m);
+            bits.push({ m, a: Math.random() * 6.28, y: Math.random() * h, w: 7 + Math.random() * 5 });
+        }
+        grp.position.set(center.x + dir * 0.6, 0, center.z);
+        this.group.add(grp);
+        this.active.push({
+            obj: grp, keepOpacity: true, life, maxLife: life,
+            tick: (dt, age) => {
+                grp.position.x += dir * speed * dt;
+                const grow = Math.min(1, age * life / 0.18);
+                const fade = Math.min(1, (1 - age) * life / 0.22);
+                grp.scale.set(grow, grow, grow);
+                grp.rotation.z = Math.sin(age * life * 9) * 0.07;
+                outerMat.opacity = 0.75 * fade;
+                inner.material.opacity = 0.9 * fade;
+                bitMat.opacity = 0.9 * fade;
+                inner.rotation.y += dt * 5;
+                for (const b of bits) {
+                    b.a += b.w * dt;
+                    b.y += dt * 2.4;
+                    if (b.y > h) b.y = 0;
+                    const r = 0.3 + (b.y / h) * 1.3;
+                    b.m.position.set(Math.cos(b.a) * r, b.y, Math.sin(b.a) * r);
+                    b.m.rotation.set(b.a, b.a * 1.7, 0);
+                }
+            },
+        });
+        this.burst(new THREE.Vector3(center.x, 0.2, center.z), { color: 0xb8a48a, count: 8, speed: 4, up: 2, gravity: 1.5, size: 0.35, life: 0.7, additive: false, opacity: 0.35 });
+    }
+
+    // =====================================================================
+    // Fire building blocks
+    // =====================================================================
+
+    /** Camera-facing soft glow that drifts, grows and fades: halos, heat haze, smoke. */
+    glowPuff(pos, { color = 0xff8030, size = 0.6, grow = 1.6, life = 0.4, rise = 0, opacity = 0.8, additive = true, delay = 0 } = {}) {
+        const mat = new THREE.SpriteMaterial({
+            // The texture is light on black: shone on it needs no edge, painted on it does.
+            [additive ? 'map' : 'alphaMap']: getGlowTexture(),
+            color, transparent: true, opacity, depthWrite: false, fog: !additive,
+            blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+        });
+        const sp = new THREE.Sprite(mat);
+        sp.position.copy(pos);
+        sp.scale.setScalar(size);
+        sp.renderOrder = additive ? 3 : 1;
+        this.group.add(sp);
+        this.active.push({
+            obj: sp, mat, keepOpacity: true, life, maxLife: life,
+            tick: (dt, age) => {
+                sp.position.y += rise * dt;
+                sp.scale.setScalar(size * (1 + age * grow));
+                mat.opacity = opacity * (1 - age) * Math.min(1, age * 8);
+            },
+        });
+        if (delay > 0) this.delayLast(1, delay);
+        return sp;
+    }
+
+    /** A flame that burns in place for `life` seconds, flaring up and then guttering out. */
+    burnFlame(pos, palette, { width = 0.7, height = 1.0, life = 1.0, intensity = 2.2, speed = 1.4, flare = 0.15, delay = 0, round = 0 } = {}) {
+        const f = makeFlame({ palette, width, height: 0.01, intensity, speed, round });
+        f.position.copy(pos);
+        this.group.add(f);
+        this.active.push({
+            obj: f, keepOpacity: true, life, maxLife: life,
+            tick: (dt, age) => {
+                const up = Math.min(1, age / Math.max(0.01, flare));
+                const down = age > 0.55 ? 1 - (age - 0.55) / 0.45 : 1;
+                f.scale.set(width * (0.7 + 0.3 * down), Math.max(0.01, height * up * (0.25 + 0.75 * down)), 1);
+                f.material.uniforms.uAlpha.value = Math.min(1, down * 1.6);
+            },
+        });
+        if (delay > 0) this.delayLast(1, delay);
+        return f;
+    }
+
+    /**
+     * Where summoned fire lands: a pillar of flame, a splash at its foot, sparks,
+     * smoke, and a scorch mark that goes on glowing after the fire is out.
+     */
+    spawnFireImpact(pos, palette, colorHex, scale = 1) {
+        const at = new THREE.Vector3(pos.x, 0.03, pos.z);
+
+        // White-hot flash
+        const flash = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: getGlowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+        }));
+        flash.material.color.copy(palette.core).multiplyScalar(3.0);
+        flash.position.set(at.x, 0.55, at.z);
+        this.group.add(flash);
+        const light = new VirtualLight(colorHex, 70, 11 * scale, 1.6);
+        light.position.set(at.x, 1.2, at.z + 0.5);
+        this.group.add(light);
+        this.active.push({
+            obj: flash, mat: flash.material, light, baseLight: 70, life: 0.22, maxLife: 0.22,
+            tick: (dt, age) => flash.scale.setScalar((1.2 + age * 3.4) * scale),
+        });
+
+        // Pillar and splash
+        this.burnFlame(at, palette, { width: 1.25 * scale, height: 3.3 * scale, life: 0.62, intensity: 2.8, speed: 2.6, flare: 0.16 });
+        this.burnFlame(at, palette, { width: 2.3 * scale, height: 1.25 * scale, life: 0.5, intensity: 2.2, speed: 2.0, flare: 0.1 });
+
+        // Fire left burning on the ground
+        for (let i = 0; i < 3; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const d = (0.35 + Math.random() * 0.6) * scale;
+            this.burnFlame(new THREE.Vector3(at.x + Math.cos(a) * d, 0.03, at.z + Math.sin(a) * d * 0.7), palette, {
+                width: 0.45 + Math.random() * 0.3, height: 0.55 + Math.random() * 0.5, life: 1.1 + Math.random() * 0.7, intensity: 2.0, speed: 1.3, flare: 0.08,
+                delay: 0.08 + Math.random() * 0.12,
+            });
+        }
+
+        // Sparks and smoke
+        this.burst(new THREE.Vector3(at.x, 0.3, at.z), { color: palette.core.getHex(), count: 12, speed: 4.6 * scale, up: 6.5, gravity: 13, size: 0.06, life: 0.65 });
+        this.burst(new THREE.Vector3(at.x, 0.3, at.z), { color: colorHex, count: 7, speed: 2.2, up: 3.2, gravity: -1.5, size: 0.045, life: 0.95 });
+        for (let i = 0; i < 2; i++) {
+            this.glowPuff(new THREE.Vector3(at.x + (Math.random() - 0.5) * 0.6, 0.9 + i * 0.5, at.z), {
+                color: 0x15100e, size: 1.2 * scale, grow: 1.5, life: 1.1 + i * 0.3, rise: 1.5, opacity: 0.42, additive: false, delay: 0.12 + i * 0.1,
+            });
+        }
+
+        // Shockwave and scorch
+        this.spawnShockwave(at, 1.9 * scale, colorHex, 0.34);
+        const scorchMat = new THREE.MeshBasicMaterial({
+            map: getScorchTexture(), transparent: true, opacity: 0.9, depthWrite: false,
+            polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+        });
+        const scorch = new THREE.Mesh(new THREE.PlaneGeometry(2.5 * scale, 2.5 * scale), scorchMat);
+        scorch.rotation.x = -Math.PI / 2;
+        scorch.rotation.z = Math.random() * Math.PI * 2;
+        scorch.position.set(at.x, 0.022 + Math.random() * 0.006, at.z);
+        scorch.renderOrder = 1;
+        this.group.add(scorch);
+        this.active.push({
+            obj: scorch, mat: scorchMat, keepOpacity: true, life: 3.2, maxLife: 3.2,
+            tick: (dt, age) => { scorchMat.opacity = 0.9 * Math.min(1, (1 - age) * 2.2); },
+        });
+    }
+
+    /**
+     * Fire wave hurled along the lane by the Warlord: a white-hot head dragging a
+     * long tail of flame, shedding embers as it goes.
      */
     spawnFireball(originPos, dirX, damage = 8) {
+        const palette = firePalette(0xff4a12, 0xffe890);
         const group = new THREE.Group();
-        const core = new THREE.Mesh(
-            new THREE.SphereGeometry(0.42, 10, 10),
-            new THREE.MeshBasicMaterial({ color: 0xffe066 })
-        );
-        const halo = new THREE.Mesh(
-            new THREE.SphereGeometry(0.68, 10, 10),
-            new THREE.MeshBasicMaterial({
-                color: 0xff3d14,
-                transparent: true,
-                opacity: 0.72,
-                blending: THREE.AdditiveBlending,
-                depthWrite: false,
-            })
-        );
-        group.add(core);
-        group.add(halo);
+        const core = new THREE.Mesh(new THREE.SphereGeometry(0.3, 14, 12), new THREE.MeshBasicMaterial({ fog: false }));
+        core.material.color.setRGB(3.4, 2.3, 0.9);
+        const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: getGlowTexture(), color: 0xff5a1c, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+        }));
+        halo.scale.setScalar(2.3);
+        const tail = makeFlame({ palette, width: 1.5, height: 3.4, intensity: 2.7, speed: 3.0, axis: new THREE.Vector3(-dirX, 0.1, 0) });
+        tail.position.set(dirX * 0.45, 0, 0);
+        const crown = makeFlame({ palette, width: 1.0, height: 1.3, intensity: 2.2, speed: 2.2 });
+        crown.position.set(-dirX * 0.1, -0.2, 0);
+        group.add(halo, tail, crown, core);
         group.position.set(originPos.x + dirX * 1.35, 1.15, originPos.z);
         this.group.add(group);
 
-        const light = new THREE.PointLight(0xff4e18, 26, 9, 1.6);
+        const light = new VirtualLight(0xff4e18, 40, 11, 1.6);
         light.position.copy(group.position);
         this.group.add(light);
 
@@ -316,6 +827,7 @@ export class VfxManager {
             heavy: true,
             life: 2.2,
             trailTimer: 0,
+            palette,
         });
     }
 
@@ -358,7 +870,7 @@ export class VfxManager {
                 color: heavy ? 0xff2814 : 0xff6218,
                 transparent: true,
                 opacity: 0.85,
-                blending: THREE.AdditiveBlending,
+                blending: THREE.AdditiveBlending, fog: false,
                 depthWrite: false,
             })
         );
@@ -372,7 +884,7 @@ export class VfxManager {
                 color: 0xff7b24,
                 transparent: true,
                 opacity: 0.55,
-                blending: THREE.AdditiveBlending,
+                blending: THREE.AdditiveBlending, fog: false,
                 side: THREE.DoubleSide,
                 depthWrite: false,
             })
@@ -385,7 +897,7 @@ export class VfxManager {
         group.position.set(launchX, launchY, originPos.z);
         this.group.add(group);
 
-        const light = new THREE.PointLight(0xff6618, 22, 8, 1.7);
+        const light = new VirtualLight(0xff6618, 22, 8, 1.7);
         light.position.copy(group.position);
         this.group.add(light);
 
@@ -436,7 +948,7 @@ export class VfxManager {
                 color: heavy ? 0xff6b2c : 0x9cd8ff,
                 transparent: true,
                 opacity: 0.52,
-                blending: THREE.AdditiveBlending,
+                blending: THREE.AdditiveBlending, fog: false,
                 side: THREE.DoubleSide,
                 depthWrite: false,
             })
@@ -447,7 +959,7 @@ export class VfxManager {
         group.position.set(originPos.x + dirX * 1.15, 1.38, originPos.z);
         this.group.add(group);
 
-        const light = new THREE.PointLight(heavy ? 0xff5a22 : 0x8cc8ff, 16, 7.5, 1.7);
+        const light = new VirtualLight(heavy ? 0xff5a22 : 0x8cc8ff, 16, 7.5, 1.7);
         light.position.copy(group.position);
         this.group.add(light);
 
@@ -466,7 +978,7 @@ export class VfxManager {
     }
 
     /**
-     * Fast gleaming 3D Throwing Knife / Dagger hurled by Amazons, Lt. Bitter, & elite raiders!
+     * Fast gleaming 3D Throwing Knife / Dagger hurled by skirmishers and captains.
      * Can be JUMPED OVER, sidestepped in Z, or BLOCKED with your front shield!
      */
     spawnThrownKnife(originPos, dirX, damage = 6, colorHex = 0xa8e8ff) {
@@ -498,7 +1010,7 @@ export class VfxManager {
                 color: colorHex,
                 transparent: true,
                 opacity: 0.62,
-                blending: THREE.AdditiveBlending,
+                blending: THREE.AdditiveBlending, fog: false,
                 side: THREE.DoubleSide,
                 depthWrite: false,
             })
@@ -509,7 +1021,7 @@ export class VfxManager {
         group.position.set(originPos.x + dirX * 1.05, 1.38, originPos.z);
         this.group.add(group);
 
-        const light = new THREE.PointLight(colorHex, 12, 6, 1.8);
+        const light = new VirtualLight(colorHex, 12, 6, 1.8);
         light.position.copy(group.position);
         this.group.add(light);
 
@@ -528,10 +1040,10 @@ export class VfxManager {
     }
 
     /**
-     * BOSS AOE MAGIC DANGER ZONE + FIREBALL RAIN BARRAGE:
-     * 1) Marks a large glowing circular danger zone on the ground around `centerPos` for `telegraphSec` (1.45s)
-     *    so the player sees it clearly and MUST RUN OUT OF THE ZONE to stay safe!
-     * 2) Once charged, rains `meteorCount` blazing magic fireballs rapidly down across that danger zone!
+     * Boss summoning magic.
+     * 1) A summoning circle burns itself into the ground around `centerPos` for
+     *    `telegraphSec` while a rift opens in the air above it: get out of the ring.
+     * 2) The rift then rains `meteorCount` burning stones across the circle.
      */
     spawnBossMagicZone(centerPos, opts = {}) {
         const radius = opts.radius ?? 2.85;
@@ -540,69 +1052,75 @@ export class VfxManager {
         const telegraphSec = opts.telegraphSec ?? 1.45;
         const meteorCount = opts.meteorCount ?? 7;
         const damage = opts.damage ?? 10;
+        const palette = firePalette(colorHex, coreHex);
 
         const group = new THREE.Group();
         group.position.set(centerPos.x, 0.04, centerPos.z);
 
-        // Outer solid pulsing warning ring (clearly shows exact safe boundary to run outside of!)
-        const outerMat = new THREE.MeshBasicMaterial({
-            color: colorHex,
-            transparent: true,
-            opacity: 0.92,
-            blending: THREE.AdditiveBlending,
-            side: THREE.DoubleSide,
-            depthWrite: false,
+        const glowing = (o) => new THREE.MeshBasicMaterial({
+            transparent: true, blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide, depthWrite: false, ...o,
         });
-        const outerRing = new THREE.Mesh(new THREE.RingGeometry(radius - 0.16, radius, 40), outerMat);
-        outerRing.rotation.x = -Math.PI / 2;
+        const flat = (geo, mat, y, parent = group) => {
+            const m = new THREE.Mesh(geo, mat);
+            m.rotation.x = -Math.PI / 2;
+            m.position.y = y;
+            m.renderOrder = 2;
+            parent.add(m);
+            return m;
+        };
 
-        // Inner pulsing danger fill disc (expands from center to outer edge as countdown timer!)
-        const fillMat = new THREE.MeshBasicMaterial({
-            color: colorHex,
-            transparent: true,
-            opacity: 0.24,
-            blending: THREE.AdditiveBlending,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-        });
-        const fillDisc = new THREE.Mesh(new THREE.CircleGeometry(radius - 0.12, 36), fillMat);
-        fillDisc.rotation.x = -Math.PI / 2;
-        fillDisc.position.y = 0.005;
+        // Heat soaking into the ground
+        const glowMat = glowing({ map: getGlowTexture(), color: colorHex, opacity: 0 });
+        flat(new THREE.PlaneGeometry(radius * 2.7, radius * 2.7), glowMat, 0);
 
-        // Expanding inner charge ring showing exact time remaining before meteors drop!
-        const chargeMat = new THREE.MeshBasicMaterial({
-            color: coreHex,
-            transparent: true,
-            opacity: 0.85,
-            blending: THREE.AdditiveBlending,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-        });
-        const chargeRing = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.30, 32), chargeMat);
-        chargeRing.rotation.x = -Math.PI / 2;
-        chargeRing.position.y = 0.012;
+        // The circle itself: an outer band of glyphs turning one way, an inner seal the other
+        const runeMat = glowing({ map: getRuneCircleTexture(), opacity: 0 });
+        runeMat.color.set(colorHex).multiplyScalar(1.5);
+        const rune = flat(new THREE.PlaneGeometry(radius * 2.1, radius * 2.1), runeMat, 0.008);
+        const innerMat = glowing({ map: getRuneCircleTexture(), opacity: 0 });
+        innerMat.color.set(coreHex).multiplyScalar(1.3);
+        const inner = flat(new THREE.PlaneGeometry(radius * 0.92, radius * 0.92), innerMat, 0.012);
 
-        // Rotating arcane rune star inside the danger zone
-        const runeMat = new THREE.MeshBasicMaterial({
-            color: coreHex,
-            transparent: true,
-            opacity: 0.52,
-            blending: THREE.AdditiveBlending,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-        });
-        const runeA = new THREE.Mesh(new THREE.RingGeometry(radius * 0.56, radius * 0.62, 6), runeMat);
-        runeA.rotation.x = -Math.PI / 2;
-        runeA.position.y = 0.01;
-        const runeB = new THREE.Mesh(new THREE.RingGeometry(radius * 0.56, radius * 0.62, 6), runeMat);
-        runeB.rotation.x = -Math.PI / 2;
-        runeB.rotation.z = Math.PI / 6;
-        runeB.position.y = 0.01;
+        // Hard edge: the exact line to be outside of
+        const rimMat = glowing({ opacity: 0.9 });
+        rimMat.color.set(colorHex).multiplyScalar(2.0);
+        flat(new THREE.RingGeometry(radius - 0.08, radius, 72), rimMat, 0.016);
 
-        group.add(outerRing, fillDisc, chargeRing, runeA, runeB);
+        // Countdown: a bright ring that grows from the centre and reaches the edge as the fire falls
+        const chargeMat = glowing({ opacity: 0.9 });
+        chargeMat.color.set(coreHex).multiplyScalar(1.6);
+        const chargeRing = flat(new THREE.RingGeometry(0.955, 1.0, 72), chargeMat, 0.02);
+        chargeRing.scale.set(0.1, 0.1, 1);
+
+        // Flames licking up around the rim
+        const flames = [];
+        const n = Math.max(8, Math.round(radius * 4.6));
+        for (let i = 0; i < n; i++) {
+            const a = (i / n) * Math.PI * 2 + Math.random() * 0.25;
+            const f = makeFlame({ palette, width: 0.5 + Math.random() * 0.3, height: 0.01, intensity: 2.0, speed: 1.1 + Math.random() * 0.7 });
+            f.position.set(Math.cos(a) * radius * 0.97, 0, Math.sin(a) * radius * 0.97);
+            f.userData.h = 0.6 + Math.random() * 0.55;
+            f.userData.w = f.scale.x;
+            group.add(f);
+            flames.push(f);
+        }
+
+        // The rift overhead, tipped toward the camera so its face can be read
+        const portal = new THREE.Group();
+        portal.position.set(0, 4.35, -0.8);
+        portal.rotation.x = 0.5;
+        const portalMat = glowing({ map: getRuneCircleTexture(), opacity: 0 });
+        portalMat.color.set(colorHex).multiplyScalar(1.7);
+        const portalDisc = flat(new THREE.PlaneGeometry(radius * 1.5, radius * 1.5), portalMat, 0, portal);
+        const portalGlowMat = glowing({ map: getGlowTexture(), opacity: 0 });
+        portalGlowMat.color.set(coreHex).multiplyScalar(1.4);
+        flat(new THREE.PlaneGeometry(radius * 2.0, radius * 2.0), portalGlowMat, -0.02, portal);
+        portal.scale.setScalar(0.15);
+        group.add(portal);
+
         this.group.add(group);
 
-        const light = new THREE.PointLight(colorHex, 34, radius * 3.8, 1.5);
+        const light = new VirtualLight(colorHex, 34, radius * 3.8, 1.5);
         light.position.set(centerPos.x, 1.8, centerPos.z);
         this.group.add(light);
 
@@ -610,74 +1128,108 @@ export class VfxManager {
             group,
             light,
             center: new THREE.Vector3(centerPos.x, 0, centerPos.z),
+            portalPos: new THREE.Vector3(centerPos.x, 4.35, centerPos.z - 0.8),
             radius,
             colorHex,
             coreHex,
+            palette,
             damage,
-            outerMat,
-            fillMat,
-            chargeRing,
-            runeA,
-            runeB,
+            glowMat, runeMat, innerMat, rimMat, chargeMat, portalMat, portalGlowMat,
+            rune, inner, chargeRing, portal, portalDisc, flames,
             age: 0,
             telegraphSec,
             meteorsLeft: meteorCount,
             meteorInterval: 0.21,
             meteorTimer: 0,
-            lingering: 0.55,
+            emberTimer: 0,
+            lingering: 0.9,
+            owner: opts.owner || null,   // the caster: fire that burns the hero feeds it
         });
     }
 
     /**
-     * Individual blazing magic fireball/meteor raining down into a Boss AoE Magic Zone!
+     * A mote of stolen life. It leaves `from` and lands wherever `target` (a live position)
+     * has got to by then, so it follows a moving fighter.
      */
-    spawnZoneMeteor(targetPos, colorHex, coreHex, damage, zoneCenter, zoneRadius) {
+    lifeMote(from, target, { color = 0xff3348, size = 0.42, dur = 0.5, lift = 0.9, yTo = 1.3, delay = 0 } = {}) {
+        const mat = new THREE.SpriteMaterial({
+            map: getGlowTexture(), transparent: true, opacity: 0, depthWrite: false, depthTest: false, fog: false,
+            blending: THREE.AdditiveBlending,
+        });
+        mat.color.set(color).multiplyScalar(2.4);
+        const sp = new THREE.Sprite(mat);
+        sp.position.copy(from);
+        sp.scale.setScalar(size);
+        sp.renderOrder = 4;
+        this.group.add(sp);
+        const start = from.clone();
+        const sway = (Math.random() - 0.5) * 1.4;
+        const rise = lift * (0.6 + Math.random() * 0.8);
+        this.active.push({
+            obj: sp, mat, keepOpacity: true, life: dur, maxLife: dur,
+            tick: (dt, age) => {
+                const k = age * age * (3 - 2 * age);
+                const arc = Math.sin(Math.PI * k);
+                sp.position.set(
+                    start.x + (target.x - start.x) * k,
+                    start.y + (yTo - start.y) * k + arc * rise,
+                    start.z + (target.z - start.z) * k + arc * sway
+                );
+                sp.scale.setScalar(size * (1.15 - 0.55 * k));
+                mat.opacity = Math.min(1, age * 7) * (age > 0.88 ? (1 - age) / 0.12 : 1);
+            },
+        });
+        if (delay > 0) this.delayLast(1, delay);
+    }
+
+    /** One burning stone falling out of a rift into its summoning circle. */
+    spawnZoneMeteor(targetPos, zone) {
+        const { palette, colorHex } = zone;
+        const from = new THREE.Vector3(
+            zone.portalPos.x + (Math.random() - 0.5) * zone.radius * 0.7,
+            zone.portalPos.y,
+            zone.portalPos.z + (Math.random() - 0.5) * 0.5
+        );
+        const to = new THREE.Vector3(targetPos.x, 0.3, targetPos.z);
+        const dir = to.clone().sub(from).normalize();
+
         const group = new THREE.Group();
-        const core = new THREE.Mesh(
-            new THREE.SphereGeometry(0.36, 10, 10),
-            new THREE.MeshBasicMaterial({ color: coreHex })
-        );
-        const aura = new THREE.Mesh(
-            new THREE.SphereGeometry(0.66, 10, 10),
-            new THREE.MeshBasicMaterial({
-                color: colorHex,
-                transparent: true,
-                opacity: 0.82,
-                blending: THREE.AdditiveBlending,
-                depthWrite: false,
-            })
-        );
-        const tail = new THREE.Mesh(
-            new THREE.ConeGeometry(0.42, 2.2, 8),
-            new THREE.MeshBasicMaterial({
-                color: colorHex,
-                transparent: true,
-                opacity: 0.65,
-                blending: THREE.AdditiveBlending,
-                depthWrite: false,
-            })
-        );
-        tail.position.y = 1.15;
-        group.add(core, aura, tail);
-        group.position.set(targetPos.x + 1.2, 9.6, targetPos.z);
+        const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(0.2, 1), new THREE.MeshBasicMaterial({ fog: false }));
+        rock.material.color.copy(palette.core).multiplyScalar(2.2);
+        const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: getGlowTexture(), color: colorHex, transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+        }));
+        halo.scale.setScalar(1.9);
+        const tail = makeFlame({ palette, width: 1.15, height: 3.6, intensity: 2.8, speed: 3.2, axis: dir.clone().negate() });
+        tail.position.copy(dir).multiplyScalar(0.35);
+        group.add(halo, tail, rock);
+        group.position.copy(from);
         this.group.add(group);
 
-        const light = new THREE.PointLight(colorHex, 26, 9, 1.6);
-        light.position.copy(group.position);
+        const light = new VirtualLight(colorHex, 30, 9, 1.6);
+        light.position.copy(from);
         this.group.add(light);
+
+        // The rift flares as each stone leaves it.
+        this.glowPuff(from, { color: palette.core.getHex(), size: 1.4, grow: 1.2, life: 0.22, opacity: 0.9 });
 
         this.projectiles.push({
             kind: 'boss_meteor',
             obj: group,
+            rock,
             light,
-            pos: group.position.clone(),
-            vx: -2.4,
-            vy: -17.5,
+            pos: from.clone(),
+            from,
+            to,
+            t: 0,
+            flight: 0.5,
+            palette,
             colorHex,
-            damage,
+            damage: zone.damage,
+            owner: zone.owner,
             heavy: true,
-            zoneCenter: zoneCenter.clone(),
-            zoneRadius,
+            zoneCenter: zone.center.clone(),
+            zoneRadius: zone.radius,
             life: 1.5,
             trailTimer: 0,
         });
@@ -699,11 +1251,13 @@ export class VfxManager {
                 color: 0xff3b14,
                 transparent: true,
                 opacity: 0.80,
-                blending: THREE.AdditiveBlending,
+                blending: THREE.AdditiveBlending, fog: false,
                 depthWrite: false,
             })
         );
-        group.add(core, aura);
+        const tail = makeFlame({ palette: firePalette(0xff3b14, 0xfff08a), width: 1.0, height: 2.3, intensity: 2.4, speed: 2.8 });
+        tail.position.y = -0.25;
+        group.add(core, aura, tail);
         group.position.set(originPos.x, Math.max(2.0, originPos.y - 0.3), originPos.z);
         this.group.add(group);
 
@@ -714,7 +1268,7 @@ export class VfxManager {
                 color: 0xff3818,
                 transparent: true,
                 opacity: 0.82,
-                blending: THREE.AdditiveBlending,
+                blending: THREE.AdditiveBlending, fog: false,
                 side: THREE.DoubleSide,
                 depthWrite: false,
             })
@@ -723,7 +1277,7 @@ export class VfxManager {
         warnRing.position.set(originPos.x, 0.035, originPos.z);
         this.group.add(warnRing);
 
-        const light = new THREE.PointLight(0xff4c18, 28, 10, 1.6);
+        const light = new VirtualLight(0xff4c18, 28, 10, 1.6);
         light.position.copy(group.position);
         this.group.add(light);
 
@@ -775,7 +1329,7 @@ export class VfxManager {
                 color: heavy ? 0xffe46b : 0x42ffa8,
                 transparent: true,
                 opacity: 0.68,
-                blending: THREE.AdditiveBlending,
+                blending: THREE.AdditiveBlending, fog: false,
                 side: THREE.DoubleSide,
                 depthWrite: false,
             })
@@ -792,7 +1346,7 @@ export class VfxManager {
         group.rotation.y = Math.atan2(-vz, vx);
         this.group.add(group);
 
-        const light = new THREE.PointLight(heavy ? 0xffd248 : 0x38ff9c, heavy ? 22 : 14, 7.5, 1.7);
+        const light = new VirtualLight(heavy ? 0xffd248 : 0x38ff9c, heavy ? 22 : 14, 7.5, 1.7);
         light.position.copy(group.position);
         this.group.add(light);
 
@@ -808,6 +1362,7 @@ export class VfxManager {
             pierceLeft: heavy ? 2 : 1,
             hitSet: new Set(),
             life: 1.25,
+            jumped: Boolean(opts.jumped),      // loosed from a jump: high enough for a man on a horse
         });
     }
 
@@ -871,8 +1426,22 @@ export class VfxManager {
         }
     }
 
-    spawnPickup(type, pos) {
-        const isPotion = type === 'potion';
+    /** The caster or the hero has fallen: summoning circles stop raining, burn nobody and go out. */
+    dispelBossMagic() {
+        for (const z of this.bossMagicZones) {
+            z.meteorsLeft = 0;
+            z.age = Math.max(z.age, z.telegraphSec);
+            z.lingering = Math.min(z.lingering, 0.45);     // past burning anybody (Game.updateBossCircles)
+        }
+    }
+
+    /**
+     * @param {string} type valor | food | health_pill
+     * @param {THREE.Vector3} pos where it comes to rest
+     * @param {THREE.Vector3} [tossFrom] thrown from here in an arc, instead of appearing in place
+     */
+    spawnPickup(type, pos, tossFrom = null) {
+        const isValor = type === 'valor';
         const grp = new THREE.Group();
         const goldMat = new THREE.MeshStandardMaterial({
             color: 0xffd252,
@@ -882,7 +1451,7 @@ export class VfxManager {
             metalness: 0.94,
         });
 
-        if (isPotion) {
+        if (isValor) {
             // Ornate Forged-Gold & Sapphire Arcane Magic Pendant Medallion!
             const rim = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.055, 10, 24), goldMat);
             const bail = new THREE.Mesh(new THREE.TorusGeometry(0.10, 0.028, 8, 14), goldMat);
@@ -912,12 +1481,12 @@ export class VfxManager {
                     color: 0x62d8ff,
                     transparent: true,
                     opacity: 0.62,
-                    blending: THREE.AdditiveBlending,
+                    blending: THREE.AdditiveBlending, fog: false,
                     side: THREE.DoubleSide,
                     depthWrite: false,
                 })
             );
-            const light = new THREE.PointLight(0x38baff, 16, 6.5, 1.7);
+            const light = new VirtualLight(0x38baff, 16, 6.5, 1.7);
             grp.add(rim, bail, gem, auraRing, light);
         } else if (type === 'health_pill') {
             // Gleaming Two-Tone 3D Health Pill Capsule (restores 1 full Health Bar!)
@@ -974,7 +1543,7 @@ export class VfxManager {
                     color: 0x4cff8e,
                     transparent: true,
                     opacity: 0.65,
-                    blending: THREE.AdditiveBlending,
+                    blending: THREE.AdditiveBlending, fog: false,
                     side: THREE.DoubleSide,
                     depthWrite: false,
                 })
@@ -982,7 +1551,7 @@ export class VfxManager {
             healRing.rotation.x = -Math.PI / 2;
             healRing.position.y = -0.44;
 
-            const light = new THREE.PointLight(0x4eff8a, 16, 6.5, 1.7);
+            const light = new VirtualLight(0x4eff8a, 16, 6.5, 1.7);
             light.position.y = 0.1;
             grp.add(healRing, light);
         } else {
@@ -1023,35 +1592,63 @@ export class VfxManager {
                     color: 0x5eff96,
                     transparent: true,
                     opacity: 0.52,
-                    blending: THREE.AdditiveBlending,
+                    blending: THREE.AdditiveBlending, fog: false,
                     side: THREE.DoubleSide,
                     depthWrite: false,
                 })
             );
             healRing.rotation.x = -Math.PI / 2;
             healRing.position.y = -0.34;
-            const light = new THREE.PointLight(0x4eff88, 14, 6.0, 1.7);
+            const light = new VirtualLight(0x4eff88, 14, 6.0, 1.7);
             light.position.y = 0.2;
             grp.add(base, lid, clasp, heart, healRing, light);
         }
 
         grp.position.set(pos.x, 0.68, pos.z);
         this.group.add(grp);
-        this.pickups.push({ type, mesh: grp, pos: pos.clone(), age: 0 });
+        const pickup = { type, mesh: grp, pos: pos.clone(), age: 0 };
+        if (tossFrom) {
+            pickup.toss = { from: tossFrom.clone(), t: 0, dur: 0.55 + Math.random() * 0.15, height: 1.5 + Math.random() * 0.5 };
+            grp.position.set(tossFrom.x, 0.68, tossFrom.z);
+        }
+        this.pickups.push(pickup);
     }
 
     update(dt, player, onPickup, onProjectileHitPlayer, onMeteorImpact) {
+        tickFire(dt);
+        if (this.windTex) this.windTex.offset.x -= dt * 2.6;
         for (let i = this.active.length - 1; i >= 0; i--) {
             const fx = this.active[i];
+            if (fx.delay > 0) {
+                // Scheduled effects wait, hidden, for their moment.
+                fx.delay -= dt;
+                if (fx.obj) fx.obj.visible = fx.delay <= 0;
+                if (fx.light) fx.light.intensity = 0;
+                continue;
+            }
             fx.life -= dt;
             if (fx.life <= 0) {
-                if (fx.obj) this.group.remove(fx.obj);
+                if (fx.obj) { this.group.remove(fx.obj); disposeTree(fx.obj); }
                 if (fx.light) this.group.remove(fx.light);
                 this.active.splice(i, 1);
+                if (fx.onEnd) fx.onEnd();
                 continue;
             }
             const t = fx.life / fx.maxLife;
-            if (fx.mat) fx.mat.opacity = t;
+            if (fx.tick) fx.tick(dt, 1 - t);
+            if (fx.mat && !fx.keepOpacity) {
+                let o = t;
+                if (fx.fadeIn) {
+                    // Warning rings: build up, pulse, then snap off.
+                    const age = 1 - t;
+                    o = Math.min(1, age / fx.fadeIn) * (0.7 + 0.3 * Math.sin(age * fx.maxLife * 26));
+                }
+                fx.mat.opacity = o * (fx.maxOpacity ?? 1);
+            }
+            if (fx.growTo && fx.obj) {
+                const s = 0.2 + (1 - t) * (fx.growTo - 0.2);
+                fx.obj.scale.set(s, s, 1);
+            }
             if (fx.light) fx.light.intensity = fx.baseLight * t * t;
             if (fx.spinSpeed && fx.obj) fx.obj.rotation.y += fx.spinSpeed * dt;
             if (fx.expandSpeed && fx.obj) {
@@ -1072,6 +1669,18 @@ export class VfxManager {
             const p = this.pickups[i];
             p.age += dt;
             p.mesh.rotation.y += dt * 2.6;
+            if (p.toss) {
+                // Spoils are thrown clear of whoever dropped them, and cannot be taken mid-air.
+                p.toss.t = Math.min(1, p.toss.t + dt / p.toss.dur);
+                const k = p.toss.t;
+                p.mesh.position.set(
+                    p.toss.from.x + (p.pos.x - p.toss.from.x) * k,
+                    0.58 + Math.sin(k * Math.PI) * p.toss.height,
+                    p.toss.from.z + (p.pos.z - p.toss.from.z) * k
+                );
+                if (k >= 1) p.toss = null;
+                continue;
+            }
             p.mesh.position.y = 0.58 + Math.sin(p.age * 4.5) * 0.14;
             if (player && player.state !== 'DEAD') {
                 const dx = player.pos.x - p.pos.x;
@@ -1084,24 +1693,51 @@ export class VfxManager {
             }
         }
 
-        // Update Boss AoE Magic Danger Zones (telegraph -> rain down fireballs!)
+        // Summoning circles: the seal burns in, the rift opens, then the fire falls.
         for (let i = this.bossMagicZones.length - 1; i >= 0; i--) {
             const z = this.bossMagicZones[i];
             z.age += dt;
-            z.runeA.rotation.z += dt * 1.4;
-            z.runeB.rotation.z -= dt * 1.1;
+            z.rune.rotation.z += dt * 0.7;
+            z.inner.rotation.z -= dt * 1.5;
+            z.portalDisc.rotation.z += dt * 2.4;
 
+            let flameK = 1;   // how tall the rim flames stand
+            let fade = 1;
             if (z.age < z.telegraphSec) {
-                // Clear expanding charge indicator so player knows exactly when to be OUT of the zone!
                 const p = z.age / z.telegraphSec;
-                const s = 0.4 + p * (z.radius / 0.30);
+                const ease = Math.min(1, z.age / 0.22);
+                const s = (0.08 + 0.92 * p) * z.radius;
                 z.chargeRing.scale.set(s, s, 1);
-                z.fillMat.opacity = 0.16 + p * 0.24 + 0.08 * Math.sin(z.age * 24);
-                z.outerMat.opacity = 0.72 + 0.28 * Math.sin(z.age * 22);
-                z.light.intensity = 24 + p * 36;
+                z.runeMat.opacity = ease * (0.5 + 0.4 * p);
+                z.innerMat.opacity = ease * (0.25 + 0.6 * p);
+                z.glowMat.opacity = ease * (0.2 + p * 0.3 + 0.06 * Math.sin(z.age * 24));
+                z.rimMat.opacity = ease * (0.72 + 0.28 * Math.sin(z.age * 22));
+                z.portal.scale.setScalar(0.15 + 0.85 * Math.min(1, p * 1.4));
+                z.portalMat.opacity = Math.min(1, p * 1.6) * 0.85;
+                z.portalGlowMat.opacity = p * 0.55;
+                z.light.intensity = 24 + p * 40;
+                flameK = 0.2 + 0.8 * p;
+
+                // Embers drawn up off the ground toward the rift
+                z.emberTimer -= dt;
+                if (z.emberTimer <= 0) {
+                    z.emberTimer = 0.1;
+                    const a = Math.random() * Math.PI * 2;
+                    const d = Math.sqrt(Math.random()) * z.radius;
+                    this.burst(new THREE.Vector3(z.center.x + Math.cos(a) * d, 0.1, z.center.z + Math.sin(a) * d), {
+                        color: z.coreHex, count: 2, speed: 0.35, up: 2.2, gravity: -5, size: 0.04, life: 0.8,
+                    });
+                }
             } else if (z.meteorsLeft > 0) {
                 z.chargeRing.visible = false;
-                z.fillMat.opacity = 0.38 + 0.14 * Math.sin(z.age * 30);
+                z.runeMat.opacity = 0.95;
+                z.innerMat.opacity = 0.9;
+                z.rimMat.opacity = 1;
+                z.glowMat.opacity = 0.5 + 0.14 * Math.sin(z.age * 30);
+                z.portalMat.opacity = 0.95;
+                z.portalGlowMat.opacity = 0.7 + 0.2 * Math.sin(z.age * 26);
+                z.light.intensity = 60;
+                flameK = 1.1 + 0.15 * Math.sin(z.age * 17);
                 z.meteorTimer -= dt;
                 if (z.meteorTimer <= 0) {
                     z.meteorTimer = z.meteorInterval;
@@ -1113,34 +1749,58 @@ export class VfxManager {
                         0,
                         z.center.z + Math.sin(ang) * dist
                     );
-                    this.spawnZoneMeteor(dropPt, z.colorHex, z.coreHex, z.damage, z.center, z.radius);
+                    this.spawnZoneMeteor(dropPt, z);
                 }
             } else {
+                z.chargeRing.visible = false;
                 z.lingering -= dt;
-                const fade = Math.max(0, z.lingering / 0.55);
-                z.outerMat.opacity = fade * 0.9;
-                z.fillMat.opacity = fade * 0.35;
-                z.light.intensity = fade * 30;
+                fade = Math.max(0, z.lingering / 0.9);
+                z.runeMat.opacity = fade * 0.9;
+                z.innerMat.opacity = fade * 0.8;
+                z.rimMat.opacity = fade;
+                z.glowMat.opacity = fade * 0.45;
+                // The rift snaps shut first.
+                const shut = Math.max(0, fade * 2 - 1);
+                z.portal.scale.setScalar(Math.max(0.01, shut));
+                z.portalMat.opacity = shut * 0.9;
+                z.portalGlowMat.opacity = shut * 0.6;
+                z.light.intensity = fade * 40;
+                flameK = fade;
                 if (z.lingering <= 0) {
                     this.group.remove(z.group);
+                    disposeTree(z.group);
                     this.group.remove(z.light);
                     this.bossMagicZones.splice(i, 1);
+                    continue;
                 }
+            }
+            for (const f of z.flames) {
+                f.scale.set(f.userData.w, Math.max(0.01, f.userData.h * flameK), 1);
+                f.material.uniforms.uAlpha.value = Math.min(1, flameK * 1.5);
             }
         }
 
-        // Update Death Adder fireballs, Flame Archer arrows, Thrown Axes/Knives & Boss Meteors
+        // Update fire waves, flaming arrows, thrown axes and knives, and summoned meteors
         for (let i = this.projectiles.length - 1; i >= 0; i--) {
             const pr = this.projectiles[i];
             pr.life -= dt;
 
             if (pr.kind === 'boss_meteor') {
-                pr.pos.x += pr.vx * dt;
-                pr.pos.y += pr.vy * dt;
+                pr.t = Math.min(1, pr.t + dt / pr.flight);
+                // Falls faster the nearer it gets.
+                const k = pr.t * (0.5 + 0.5 * pr.t);
+                pr.pos.lerpVectors(pr.from, pr.to, k);
                 pr.obj.position.copy(pr.pos);
+                pr.rock.rotation.x += dt * 9;
+                pr.rock.rotation.z += dt * 6;
                 pr.light.position.copy(pr.pos);
-                if (pr.pos.y <= 0.35) {
-                    this.spawnHitBurst(new THREE.Vector3(pr.pos.x, 0.45, pr.pos.z), pr.colorHex, true);
+                pr.trailTimer -= dt;
+                if (pr.trailTimer <= 0) {
+                    pr.trailTimer = 0.035;
+                    this.glowPuff(pr.pos, { color: pr.colorHex, size: 0.7, grow: 0.8, life: 0.3, opacity: 0.5 });
+                }
+                if (pr.t >= 1) {
+                    this.spawnFireImpact(pr.to, pr.palette, pr.colorHex, 1);
                     if (onMeteorImpact) onMeteorImpact(pr.pos);
                     if (player && player.isHittable()) {
                         // Safe if you ran OUTSIDE the marked danger zone! Hurt if still inside!
@@ -1148,10 +1808,11 @@ export class VfxManager {
                         const nearImpact = Math.hypot(player.pos.x - pr.pos.x, player.pos.z - pr.pos.z) <= 1.85;
                         if (inZone && nearImpact) {
                             const knockDir = player.pos.x >= pr.zoneCenter.x ? 1 : -1;
-                            if (onProjectileHitPlayer) onProjectileHitPlayer(pr.damage, knockDir, true, true);
+                            if (onProjectileHitPlayer) onProjectileHitPlayer(pr.damage, knockDir, true, true, pr.owner);
                         }
                     }
                     this.group.remove(pr.obj);
+                    disposeTree(pr.obj);
                     this.group.remove(pr.light);
                     this.projectiles.splice(i, 1);
                 }
@@ -1171,7 +1832,7 @@ export class VfxManager {
 
                 // Impact on ground (y <= 0.35) -> fiery splash explosion!
                 if (pr.pos.y <= 0.35) {
-                    this.spawnHitBurst(new THREE.Vector3(pr.pos.x, 0.45, pr.pos.z), 0xff5a18, true);
+                    this.spawnFireImpact(pr.pos, firePalette(0xff3b14, 0xfff08a), 0xff5a18, 0.7);
                     if (player && player.isHittable()) {
                         const dx = player.pos.x - pr.pos.x;
                         const dz = player.pos.z - pr.pos.z;
@@ -1181,6 +1842,7 @@ export class VfxManager {
                         }
                     }
                     this.group.remove(pr.obj);
+                    disposeTree(pr.obj);
                     if (pr.warnRing) this.group.remove(pr.warnRing);
                     this.group.remove(pr.light);
                     this.projectiles.splice(i, 1);
@@ -1199,7 +1861,7 @@ export class VfxManager {
                         color: 0xff922b,
                         transparent: true,
                         opacity: 0.9,
-                        blending: THREE.AdditiveBlending,
+                        blending: THREE.AdditiveBlending, fog: false,
                         depthWrite: false,
                     });
                     const spark = new THREE.Mesh(new THREE.OctahedronGeometry(0.065, 0), sparkMat);
@@ -1218,6 +1880,19 @@ export class VfxManager {
             } else if (pr.kind === 'thrown_knife') {
                 // Sleek horizontal dagger spins slightly around its flight axis for steel glint
                 pr.obj.rotation.x += dt * 18;
+            } else if (pr.kind === 'fireball') {
+                // Embers and a little ground fire shed along the way
+                pr.trailTimer += dt;
+                if (pr.trailTimer >= 0.07) {
+                    pr.trailTimer = 0;
+                    this.glowPuff(pr.pos, { color: 0xff5a1c, size: 0.9, grow: 0.9, life: 0.34, opacity: 0.45 });
+                    this.burst(pr.pos, { color: 0xffc060, count: 2, speed: 1.2, up: 1.6, gravity: 6, size: 0.05, life: 0.45 });
+                    if (Math.random() < 0.45) {
+                        this.burnFlame(new THREE.Vector3(pr.pos.x, 0.03, pr.pos.z + (Math.random() - 0.5) * 0.5), pr.palette, {
+                            width: 0.4, height: 0.5 + Math.random() * 0.3, life: 0.7, intensity: 1.9, flare: 0.1,
+                        });
+                    }
+                }
             } else {
                 pr.obj.rotation.z -= Math.sign(pr.vx) * dt * 10;
             }
@@ -1232,11 +1907,13 @@ export class VfxManager {
                     hit = true;
                     const burstCol = pr.kind === 'thrown_knife' ? 0xb8f0ff : pr.kind === 'thrown_axe' ? 0xd8f0ff : pr.kind === 'flaming_arrow' ? 0xff7b1c : 0xff5522;
                     this.spawnHitBurst(pr.pos, burstCol, true);
+                    if (pr.kind === 'fireball') this.spawnFireImpact(pr.pos, pr.palette, 0xff5a1c, 0.8);
                     if (onProjectileHitPlayer) onProjectileHitPlayer(pr.damage, Math.sign(pr.vx), Boolean(pr.heavy), false);
                 }
             }
             if (hit || pr.life <= 0) {
                 this.group.remove(pr.obj);
+                disposeTree(pr.obj);
                 this.group.remove(pr.light);
                 this.projectiles.splice(i, 1);
             }

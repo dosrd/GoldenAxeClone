@@ -1,0 +1,439 @@
+<!doctype html>
+<meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"/vendor/three/three.module.js","three/addons/":"/vendor/three/addons/"}}</script>
+<script type="module">
+// Run by bake.mjs, which says what this is for.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const SCALE = 3.37;        // ear tips at 2.32 m, the seat of the saddle at 1.66 m
+const SEAT = { x: 0.01, y: 1.665, z: -0.04 };      // the middle of the saddle, before the horse is centred on it
+const BIT = { x: 0.093, y: 1.742, z: 1.41 };       // a bit ring, likewise, where a rein would be tied
+const REIN = { x: 0.16, y: 1.8, z: 0.94 };         // where a rein lies along the neck on its way to the rider's hand
+
+// Each leg from the socket down to the joint over the hoof, and how readily each joint gives when the hoof
+// has to be somewhere else than the move puts it. `bend`: between how many degrees each joint may be bent
+// (positive: what hangs below it swings back). `start`: degrees added to the move's own pose before the leg
+// is worked out: a foreleg is nearly straight, and without a lead its elbow would go now forward, now back.
+const FORE = { over: 'chest', give: [1, 1, 0.3, 0.35], bend: [null, [-110, -5], [4, 160], [-75, 60]], start: [13, -20, 0, 0] };
+const HIND = { over: 'root', give: [1, 0.9, 0.8, 0.25], bend: [null, [3, 130], [-140, -8], [-60, 70]], start: [0, 0, 0, 0] };
+const LEGS = {
+    FL: { ...FORE, chain: ['clavicleL', 'frontUprL', 'frontLegL_04', 'frontHorselinkL'], foot: 'frontFootL', toe: 'frontToeL' },
+    FR: { ...FORE, chain: ['frontLegR_02', 'frontUprR', 'frontLegR_04', 'frontHorselinkR'], foot: 'frontFootR', toe: 'frontToeR' },
+    BL: { ...HIND, chain: ['rearUprL', 'rearLwrL', 'rearHorselinkL', 'rearLegL_04'], foot: 'rearFootL', toe: 'rearToeL' },
+    BR: { ...HIND, chain: ['rearUprR', 'rearLwrR', 'rearHorselinkR', 'rearLegR_04'], foot: 'rearFootR', toe: 'rearToeR' },
+};
+const ENDS = Object.keys(LEGS);
+const TAIL = ['tail_01', 'tail_02', 'tail1', 'tail_04', 'tail2', 'tail3', 'tail4', 'tail_08', 'tail_09'];
+
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const Q = () => new THREE.Quaternion();
+const X = V(1, 0, 0), Y = V(0, 1, 0), Z = V(0, 0, 1);
+const RAD = Math.PI / 180;
+const clamp = THREE.MathUtils.clamp;
+const smooth = (s) => { s = clamp(s, 0, 1); return s * s * (3 - 2 * s); };
+const log = (m) => fetch('/__log', { method: 'POST', body: m });
+
+async function main() {
+    const gltf = await new GLTFLoader().loadAsync('/assets/concepts/BronzeHorse_Meshy_raw.glb');
+    const stance = new THREE.Group();
+    stance.add(gltf.scene);
+    stance.scale.setScalar(SCALE);
+    stance.updateMatrixWorld(true);
+    let mesh = null;
+    const bones = new Map();
+    gltf.scene.traverse((o) => { if (o.isSkinnedMesh) mesh = o; if (o.isBone) bones.set(o.name, o); });
+    const T = (n) => { if (!bones.has(n)) throw new Error('the horse has no bone ' + n); return bones.get(n); };
+    const at = (o) => o.getWorldPosition(V());
+    const turn = (o) => o.getWorldQuaternion(Q());
+    const skinAt = (i, p = V()) => { p.fromBufferAttribute(mesh.geometry.attributes.position, i); mesh.applyBoneTransform(i, p); return p.applyMatrix4(mesh.matrixWorld); };
+
+    // --- stance: hooves on y = 0, the saddle over the origin
+    mesh.skeleton.update();
+    const count = mesh.geometry.attributes.position.count;
+    let ground = Infinity;
+    for (let i = 0; i < count; i++) ground = Math.min(ground, skinAt(i).y);
+    stance.position.set(-SEAT.x, -ground, -SEAT.z);
+    stance.updateMatrixWorld(true);
+    mesh.skeleton.update();
+    const rest = new Map([...bones].map(([n, o]) => [n, { p: at(o), q: turn(o), local: o.quaternion.clone() }]));
+    for (const k of ENDS) {
+        const L = LEGS[k], j = rest.get(L.toe).p, box = new THREE.Box3();
+        for (let i = 0; i < count; i++) { const p = skinAt(i); if (p.y < 0.035 && Math.abs(p.x - j.x) < 0.14 && Math.abs(p.z - j.z) < 0.2) box.expandByPoint(p); }
+        L.sole = box.getCenter(V()).setY(0);
+        L.half = (box.max.z - box.min.z) / 2;
+        L.off = L.sole.clone().sub(rest.get(L.foot).p);     // from the joint over the hoof to the middle of its sole
+        const { skinIndex, skinWeight } = mesh.geometry.attributes, own = [L.foot, L.toe].map((n) => mesh.skeleton.bones.indexOf(T(n)));
+        L.shape = [];
+        for (let i = 0; i < count; i++) {
+            let w = 0;
+            for (let j = 0; j < 4; j++) if (own.includes(skinIndex.getComponent(i, j))) w += skinWeight.getComponent(i, j);
+            if (w > 0.6) L.shape.push(skinAt(i).sub(L.sole));
+        }
+    }
+
+    // --- moving bones in world space
+    const setTurn = (n, q) => { const o = T(n); o.quaternion.copy(turn(o.parent).invert().multiply(q)).normalize(); o.updateWorldMatrix(false, true); };
+    const spin = (n, axis, angle) => setTurn(n, Q().setFromAxisAngle(axis, angle).multiply(turn(T(n))));
+    const turned = (n) => turn(T(n)).multiply(rest.get(n).q.clone().invert());      // how a bone has turned since rest
+    const setRoot = (p, q) => { const r = T('root'); r.position.copy(r.parent.worldToLocal(p.clone())); r.updateWorldMatrix(false, true); setTurn('root', q); };
+    const hoof = (k) => { const L = LEGS[k], d = turned(L.foot); return { p: at(T(L.foot)).add(L.off.clone().applyQuaternion(d)), q: d }; };
+
+    // Bend a leg until the joint over its hoof is at `goal`. Returns how far it stays short of it.
+    const reach = (k, goal, lead = true) => {
+        const L = LEGS[k], body = turned(L.over), side = X.clone().applyQuaternion(body), ahead = Z.clone().applyQuaternion(body);
+        const joints = [...L.chain.map((n, i) => ({ n, axis: side, give: L.give[i], bend: L.bend[i], i })), { n: L.chain[0], axis: ahead, give: 0.8 }];
+        const line = [...L.chain, L.foot];
+        const bent = (i) => {       // how far joint i is bent, in degrees
+            const a = at(T(line[i])).sub(at(T(line[i - 1]))), b = at(T(line[i + 1])).sub(at(T(line[i])));
+            a.addScaledVector(side, -a.dot(side)); b.addScaledVector(side, -b.dot(side));
+            return Math.atan2(V().crossVectors(a, b).dot(side), a.dot(b)) / RAD;
+        };
+        if (lead) L.start.forEach((d, i) => { if (d) spin(L.chain[i], side, d * RAD); });
+        for (const j of joints) if (j.bend) { const d = bent(j.i), to = clamp(d, ...j.bend); if (to !== d) spin(j.n, side, (to - d) * RAD); }
+        let stiff = 1e-4;
+        for (let pass = 0; pass < 120; pass++) {
+            const end = at(T(L.foot)), miss = goal.clone().sub(end), d = miss.length();
+            if (d < 1e-4 || stiff > 0.5) break;
+            if (d > 0.05) miss.multiplyScalar(0.05 / d);
+            const before = L.chain.map((n) => T(n).quaternion.clone());
+            const now = joints.map((j) => (j.bend ? bent(j.i) : 0)), free = new Set(joints);
+            let moves = null;
+            while (free.size) {     // a joint that would go past its end stops there, and the others do the rest
+                const left = miss.clone();
+                const m = new Array(9).fill(0);
+                for (const j of free) { j.col = V().crossVectors(j.axis, end.clone().sub(at(T(j.n)))); const v = j.col.toArray(); for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) m[r * 3 + c] += j.give * v[r] * v[c]; }
+                for (let r = 0; r < 3; r++) m[r * 4] += stiff;
+                const y = left.applyMatrix3(new THREE.Matrix3().set(...m).invert());
+                moves = new Map([...free].map((j) => [j, clamp(j.give * j.col.dot(y), -0.15, 0.15)]));
+                const stuck = [...moves].find(([j, t]) => j.bend && Math.abs(t) > 1e-7 && (now[j.i] + t / RAD < j.bend[0] - 1e-3 || now[j.i] + t / RAD > j.bend[1] + 1e-3));
+                if (!stuck) break;
+                const [j, t] = stuck, room = (t < 0 ? j.bend[0] : j.bend[1]) - now[j.i];
+                if (Math.abs(room) > 0.05) { for (const [q, v] of moves) moves.set(q, v * Math.abs(room * RAD / t)); break; }      // up to the stop, then again
+                free.delete(j);
+            }
+            if (!moves || !free.size) break;
+            for (const [j, t] of moves) spin(j.n, j.axis, t);
+            if (goal.distanceTo(at(T(L.foot))) < d - 1e-6) stiff = Math.max(1e-4, stiff / 3);
+            else {      // no nearer: undo it and try a more careful step
+                L.chain.forEach((n, i) => T(n).quaternion.copy(before[i]));
+                T(L.chain[0]).updateWorldMatrix(false, true);
+                stiff *= 8;
+            }
+        }
+        return goal.distanceTo(at(T(L.foot)));
+    };
+    const stand = (k, { p, q }, lead) => {
+        const L = LEGS[k], short = reach(k, p.clone().sub(L.off.clone().applyQuaternion(q)), lead);
+        setTurn(L.foot, q.clone().multiply(rest.get(L.foot).q));
+        T(L.toe).quaternion.copy(rest.get(L.toe).local);       // a hoof is one piece
+        T(L.toe).updateWorldMatrix(false, true);
+        return short;
+    };
+
+    // --- the bought clips, read directly: a mixer would leave alone what it thinks has not changed
+    const reader = (name) => {
+        const clip = gltf.animations.find((a) => a.name === name);
+        if (!clip) throw new Error('no clip ' + name);
+        const parts = clip.tracks.filter((t) => !t.name.endsWith('.scale')).map((t) => {
+            const dot = t.name.lastIndexOf('.');
+            return { o: T(t.name.slice(0, dot)), path: t.name.slice(dot + 1), f: t.createInterpolant() };
+        });
+        const q = Q(), p0 = V();
+        return (u, blur = 0) => {       // blur: the mean of that much of the clip to either side
+            for (const p of parts) {
+                const o = p.o[p.path];
+                o.fromArray(p.f.evaluate(u * clip.duration));
+                if (!blur) continue;
+                const first = o.clone(), sum = [0, 0, 0, 0];
+                for (const [at, w] of [[-1, 1], [-0.5, 2], [0, 3], [0.5, 2], [1, 1]]) {
+                    const v = p.f.evaluate(clamp(u + at * blur, 0, 1) * clip.duration);
+                    const sign = o.isQuaternion && q.fromArray(v).dot(first) < 0 ? -1 : 1;
+                    for (let i = 0; i < v.length; i++) sum[i] += v[i] * w * sign;
+                }
+                if (o.isQuaternion) o.fromArray(sum).normalize(); else o.copy(p0.fromArray(sum).multiplyScalar(1 / 9));
+            }
+            stance.updateMatrixWorld(true);
+        };
+    };
+
+    // Where the game has taken the horse at moment u of a move, and points carried between its world and the horse's
+    const STILL = { x: 0, z: 0, yaw: 0 };
+    const out = (g, p) => p.clone().applyAxisAngle(Y, g.yaw).add(V(g.x, 0, g.z));
+    const into = (g, p) => p.clone().sub(V(g.x, 0, g.z)).applyAxisAngle(Y, -g.yaw);
+
+    // A bought clip as a pose for moment u: `carry` is the travelling it does by itself, taken out again;
+    // `bob` how much of its rise and fall to keep; `droop` how far to let the tail hang as it does at rest.
+    // Level and height are then set so that the hooves which carry weight stand on the ground on average.
+    const fromClip = (name, { carry = () => STILL, bob = 1, droop = 0, sink = 0, blur = 0, steps }) => {
+        const clipAt = reader(name), read = (u) => clipAt(u, blur), pivot = V(0, 1.2, 0);
+        let mid = 0, tilt = 0, rise = 0;
+        for (let i = 0; i < 48; i++) { read(i / 48); mid += at(T('root')).y / 48; }
+        const pose = (u) => {
+            read(u);
+            const g = carry(u), yaw = Q().setFromAxisAngle(Y, -g.yaw), lean = Q().setFromAxisAngle(X, tilt);
+            const p = into(g, at(T('root'))), q = yaw.multiply(turn(T('root')));
+            p.y = mid + (p.y - mid) * bob;
+            p.sub(pivot).applyQuaternion(lean).add(pivot);
+            p.y += rise - sink;
+            setRoot(p, lean.multiply(q));
+            if (droop) for (const n of TAIL) { const o = T(n); o.quaternion.slerp(rest.get(n).local, droop); }
+            stance.updateMatrixWorld(true);
+        };
+        for (let pass = 0; pass < 3; pass++) {
+            let n = 0, sz = 0, sy = 0, szz = 0, szy = 0;
+            for (const k of ENDS) for (const s of steps[k]) for (let i = 1; i < 8; i++) {
+                const u = s.from + (s.to - s.from) * i / 8;
+                pose(u - Math.floor(u));
+                const { p } = hoof(k);
+                p.y += sink;
+                n++; sz += p.z; sy += p.y; szz += p.z * p.z; szy += p.z * p.y;
+            }
+            const slope = (n * szy - sz * sy) / (n * szz - sz * sz);
+            tilt += Math.atan(slope);
+            rise -= (sy - slope * sz) / n;
+        }
+        log(`${name}: levelled by ${(-tilt / RAD).toFixed(1)} degrees nose up, raised ${(rise * 100).toFixed(1)} cm`);
+        return pose;
+    };
+
+    // --- one move. `steps`: for each leg the stretches during which it stands; between them it swings as the
+    // pose has it, led from where it left the ground to where it comes down.
+    const clips = [];
+    const make = ({ name, secs, keys, loop = false, pose, ground = () => STILL, steps, heel = 0, clear = 0.04, fade = false }) => {
+        const free = (k, u) => { pose(loop ? u - Math.floor(u) : clamp(u, 0, 1)); return hoof(k); };
+        const plan = {};
+        for (const k of ENDS) {
+            plan[k] = steps[k].map((s) => {
+                const spot = V(), way = V(), n = 16;
+                for (let i = 0; i <= n; i++) {
+                    const u = s.from + (s.to - s.from) * i / n, h = free(k, u), g = ground(u);
+                    spot.add(out(g, h.p)); way.add(Z.clone().applyQuaternion(h.q).setY(0).normalize().applyAxisAngle(Y, g.yaw));
+                }
+                spot.multiplyScalar(1 / (n + 1));
+                let yaw = Math.atan2(way.x, way.z);
+                if (s.at) {     // given, as seen from the horse half-way through the step or at moment `when`
+                    const g = ground(s.when ?? (s.from + s.to) / 2), seen = into(g, spot);
+                    spot.copy(out(g, V(s.at.x ?? seen.x, 0, s.at.z ?? seen.z)));
+                }
+                if (s.yaw !== undefined) yaw = s.yaw;
+                return { ...s, spot: spot.setY(0), yaw };
+            });
+        }
+        const planted = (k, s, u) => {
+            const g = ground(u), p = into(g, s.spot), q = Q().setFromAxisAngle(Y, s.yaw - g.yaw), half = LEGS[k].half;
+            const a = s.stays ? 0 : heel * RAD * smooth(((u - s.from) / (s.to - s.from) - 0.78) / 0.22);      // the heel comes up first
+            if (a) { p.add(V(0, half * Math.sin(a), half * (1 - Math.cos(a))).applyQuaternion(q)); q.multiply(Q().setFromAxisAngle(X, a)); }
+            return { p, q };
+        };
+        const where = (k, u) => {
+            const list = plan[k];
+            let s = null, next = null, v = u;
+            if (loop) {
+                v = list[0].from + (u - list[0].from) - Math.floor(u - list[0].from);
+                s = [...list].reverse().find((x) => x.from <= v + 1e-9);
+                next = list[list.indexOf(s) + 1] || { ...list[0], from: list[0].from + 1, first: true };
+            } else {
+                s = [...list].reverse().find((x) => x.from <= v + 1e-9);
+                next = list[list.indexOf(s) + 1];
+            }
+            if (v <= s.to + 1e-9 || !next) return { ...planted(k, s, Math.min(v, s.to)), down: true };
+            const t = (v - s.to) / (next.from - s.to);
+            const a = planted(k, s, s.to), b = next.first ? planted(k, list[0], list[0].from) : planted(k, next, next.from);
+            const fa = free(k, s.to), fb = free(k, next.from), h = free(k, v);
+            const da = a.p.clone().sub(fa.p), db = b.p.clone().sub(fb.p);
+            if (fade) h.p.addScaledVector(da, 1 - smooth(t / 0.4)).addScaledVector(db, smooth((t - 0.6) / 0.4));
+            else h.p.add(da.lerp(db, smooth(t)));
+            h.q = a.q.clone().slerp(h.q, smooth(t / 0.3)).slerp(b.q, smooth((t - 0.7) / 0.3));
+            const hangs = -Math.min(...LEGS[k].shape.map((v) => v.clone().applyQuaternion(h.q).y));       // below the middle of the sole
+            const low = hangs + clear * smooth(t / 0.25) * smooth((1 - t) / 0.14), k2 = 0.02;
+            const over = h.p.y - low;
+            h.p.y = low + (over + Math.sqrt(over * over + k2 * k2 * Math.sin(Math.PI * t))) / 2;     // never into the ground, and no jolt
+            return { p: h.p, q: h.q, down: false };
+        };
+
+        const times = [], place = [], motion = [], heading = [], turns = new Map([...bones.keys()].map((n) => [n, []]));
+        const short = Object.fromEntries(ENDS.map((k) => [k, [0, 0, 0, 0]]));
+        // Worked out twice. Each moment by itself first; but one hoof can be reached with the knee bent or with the
+        // elbow, and neighbouring moments may choose differently. So the legs' way through time is smoothed, and
+        // from there the hooves are put back on their marks.
+        const span = Math.max(1, Math.round(0.06 * keys / secs)), moments = [];
+        const ease = (pick, i) => {
+            const mid = pick(moments[i]), sum = [0, 0, 0, 0];
+            for (let d = -span; d <= span; d++) {
+                const j = loop ? (i + d + keys) % keys : clamp(i + d, 0, keys), q = pick(moments[j]), w = (span + 1 - Math.abs(d)) * (q.dot(mid) < 0 ? -1 : 1);
+                q.toArray().forEach((v, n) => { sum[n] += v * w; });
+            }
+            return Q().fromArray(sum).normalize();
+        };
+        for (let i = 0; i <= keys; i++) {
+            const u = loop && i === keys ? 0 : i / keys, goals = {}, legs = {};
+            for (const k of ENDS) goals[k] = where(k, u);
+            pose(u);
+            for (const k of ENDS) { stand(k, goals[k]); legs[k] = LEGS[k].chain.map((n) => T(n).quaternion.clone()); }
+            moments.push({ u, goals, legs });
+        }
+        for (let i = 0; i <= keys; i++) {
+            const { u, goals } = moments[loop && i === keys ? 0 : i], at0 = loop && i === keys ? 0 : i;
+            const legs = Object.fromEntries(ENDS.map((k) => [k, LEGS[k].chain.map((_, n) => ease((m) => m.legs[k][n], at0))]));
+            const ways = Object.fromEntries(ENDS.map((k) => [k, goals[k].down ? goals[k].q : ease((m) => m.goals[k].q, at0)]));
+            pose(u);
+            for (const k of ENDS) {
+                LEGS[k].chain.forEach((n, j) => T(n).quaternion.copy(legs[k][j]));
+                T(LEGS[k].chain[0]).updateWorldMatrix(false, true);
+                const miss = stand(k, { p: goals[k].p, q: ways[k] }, false), slot = goals[k].down ? 0 : 1;
+                if (miss > short[k][slot]) { short[k][slot] = miss; short[k][slot + 2] = u; }
+            }
+            times.push(secs * i / keys);
+            place.push(...T('root').position.toArray());
+            for (const [n, o] of bones) {
+                const q = o.quaternion, a = turns.get(n), m = a.length;
+                const flip = m && a[m - 4] * q.x + a[m - 3] * q.y + a[m - 2] * q.z + a[m - 1] * q.w < 0 ? -1 : 1;
+                a.push(q.x * flip, q.y * flip, q.z * flip, q.w * flip);
+            }
+            const g = ground(i / keys);
+            motion.push(g.x, 0, g.z);
+            heading.push(0, Math.sin(g.yaw / 2), 0, Math.cos(g.yaw / 2));
+        }
+        clips.push({ name, times, tracks: [
+            { node: 'root', path: 'translation', values: place },
+            ...[...turns].map(([n, values]) => ({ node: n, path: 'rotation', values })),
+            { node: 'RootMotion', path: 'translation', values: motion },
+            { node: 'RootMotion', path: 'rotation', values: heading },
+        ] });
+        log(`${name}: ${secs.toFixed(2)} s, ${keys + 1} keys; hooves off their mark, standing / swinging, in cm: ` + ENDS.map((k) => `${k} ${(short[k][0] * 100).toFixed(1)} (${short[k][2].toFixed(2)}) / ${(short[k][1] * 100).toFixed(1)} (${short[k][3].toFixed(2)})`).join('  '));
+    };
+
+    const one = (from, to, where) => [{ from, to, at: where }];
+    const home = Object.fromEntries(ENDS.map((k) => [k, { x: LEGS[k].sole.x, z: LEGS[k].sole.z }]));       // how it stands at rest
+
+    // Idle: it stands, paws the ground twice with the right forehoof, tosses its head and settles
+    const idleSteps = { FL: one(0, 1, home.FL), FR: one(0.56, 1.015, home.FR), BL: one(0, 1, home.BL), BR: one(0, 1, home.BR) };
+    const idle = fromClip('Idle', { bob: 0.4, droop: 0.5, sink: 0.045, steps: idleSteps });
+    make({ name: 'Idle', secs: 4.17, keys: 125, loop: true, pose: idle, steps: idleSteps, clear: 0.01 });
+
+    // Walk, 1.45 m/s: left hind, left fore, right hind, right fore
+    {
+        const pace = 1.45, secs = 1.15;
+        const steps = { BL: one(-0.025, 0.575, { z: -0.72 }), FL: one(0.235, 0.835, { z: 0.65 }), BR: one(0.475, 1.075, { z: -0.72 }), FR: one(0.735, 1.335, { z: 0.65 }) };
+        make({ name: 'Walk', secs, keys: 48, loop: true, pose: fromClip('Walk', { bob: 0.4, droop: 0.5, sink: 0.035, steps }), ground: (u) => ({ x: 0, z: pace * secs * u, yaw: 0 }), steps, heel: 26 });
+    }
+    // Trot, 5.5 m/s: the legs in diagonal pairs
+    {
+        const pace = 5.5, secs = 0.7;
+        const steps = { FL: one(0.875, 1.135, { z: 0.65 }), BR: one(0.87, 1.13, { z: -0.72 }), FR: one(0.375, 0.635, { z: 0.65 }), BL: one(0.37, 0.63, { z: -0.72 }) };
+        make({ name: 'Trot', secs, keys: 40, loop: true, pose: fromClip('Trot', { bob: 0.4, droop: 0.25, sink: 0.05, steps }), ground: (u) => ({ x: 0, z: pace * secs * u, yaw: 0 }), steps, heel: 34 });
+    }
+    // Gallop, 11.5 m/s: left hind, right hind, left fore, right fore, then all four off the ground
+    {
+        const pace = 11.5, secs = 0.48, own = { x: -0.0248, z: 7.17 };
+        const steps = { BL: one(0.925, 1.115, { z: -0.72 }), BR: one(0.115, 0.305, { z: -0.66 }), FL: one(0.35, 0.54, { z: 0.65 }), FR: one(0.55, 0.74, { z: 0.69 }) };
+        make({ name: 'Gallop', secs, keys: 32, loop: true, pose: fromClip('Gallop', { carry: (u) => ({ x: own.x * u, z: own.z * u, yaw: 0 }), bob: 0.5, sink: 0.035, steps }), ground: (u) => ({ x: 0, z: pace * secs * u, yaw: 0 }), steps, heel: 34 });
+    }
+
+    // A quarter turn on the spot. The horse gets round by stepping, so the game should turn it as RootMotion does.
+    const quarter = (u) => Math.PI / 2 * smooth(u / 0.62);
+    const turnSteps = (way) => {
+        const start = (k, to) => ({ from: 0, to, at: home[k], when: 0, yaw: 0, stays: true });
+        const end = (k, from) => ({ from, to: 1, at: home[k], when: 1, yaw: way * Math.PI / 2, stays: true });
+        const [fl, fr, bl, br] = way > 0 ? ['FL', 'FR', 'BL', 'BR'] : ['FR', 'FL', 'BR', 'BL'];
+        // At rest its left hindhoof stands well behind the right one, so going right that one has to leave sooner.
+        const hind = way > 0 ? [0.165, 0.285, 0.295] : [0.08, 0.19, 0.2];
+        return {
+            [fr]: [start(fr, 0.02), { from: 0.17, to: 0.34 }, end(fr, 0.5)],
+            [fl]: [start(fl, 0.155), { from: 0.335, to: 0.545 }, end(fl, 0.73)],
+            [bl]: [start(bl, hind[0]), { from: hind[1], to: 0.63 }, end(bl, 0.82)],
+            [br]: [start(br, hind[2]), { from: 0.45, to: 0.8 }, end(br, 0.92)],
+        };
+    };
+    const drift = { x: -0.13, z: 0.12 };        // where the bought clip ends up beside its start
+    const left = fromClip('TurnLeft', { bob: 0.5, droop: 0.5, sink: 0.06, blur: 0.04, steps: turnSteps(1), carry: (u) => ({ x: drift.x * smooth(u), z: drift.z * smooth(u), yaw: quarter(u) }) });
+    make({ name: 'TurnLeft', secs: 1.5, keys: 60, pose: left, steps: turnSteps(1), ground: (u) => ({ x: 0, z: 0, yaw: quarter(u) }), heel: 14, clear: 0.05 });
+
+    // The same the other way round: every bone takes the mirror image of its partner's turn
+    const partner = new Map([...bones.keys()].map((n) => [n, n]));
+    const pair = (a, b) => { T(a); T(b); partner.set(a, b); partner.set(b, a); };
+    for (const [l, r] of [['FL', 'FR'], ['BL', 'BR']]) [...LEGS[l].chain, LEGS[l].foot, LEGS[l].toe].forEach((n, i) => pair(n, [...LEGS[r].chain, LEGS[r].foot, LEGS[r].toe][i]));
+    for (const [a, b] of [['frontLegL_01', 'clavicleR'], ['earL', 'earR'], ['earL_01', 'earR_01'], ['head_01', 'head_03'], ['head_02', 'head_04'], ['head_05', 'head_07'], ['head_06', 'head_08']]) pair(a, b);
+    const mirrored = (pose) => (u) => {
+        pose(u);
+        const turns = new Map([...bones.keys()].map((n) => { const q = turned(n); return [n, Q().set(q.x, -q.y, -q.z, q.w)]; }));
+        const runs = new Map();     // which way each part of a leg points
+        for (const k of ENDS) { const line = [...LEGS[k].chain, LEGS[k].foot]; for (let i = 0; i + 1 < line.length; i++) { const d = at(T(line[i + 1])).sub(at(T(line[i]))).normalize(); runs.set(line[i], [partner.get(line[i + 1]), d.setX(-d.x)]); } }
+        const p = at(T('root'));
+        setRoot(p.setX(-p.x), turns.get('root').clone().multiply(rest.get('root').q));
+        T('root').traverse((o) => {     // parents before children
+            if (!o.isBone || o.name === 'root') return;
+            const from = partner.get(o.name);
+            setTurn(o.name, turns.get(from).clone().multiply(rest.get(o.name).q));
+            if (runs.has(from)) { const [child, way] = runs.get(from), now = at(T(child)).sub(at(o)).normalize(); setTurn(o.name, Q().setFromUnitVectors(now, way).multiply(turn(o))); }
+        });
+        stance.updateMatrixWorld(true);
+    };
+    make({ name: 'TurnRight', secs: 1.5, keys: 60, pose: mirrored(left), steps: turnSteps(-1), ground: (u) => ({ x: 0, z: 0, yaw: -quarter(u) }), heel: 14, clear: 0.05 });
+
+    // Rear-up, the warning before a charge: it sinks on its hocks, goes up, paws the air and comes down.
+    {
+        const secs = 1.25, land = 1.02;
+        const curve = (...pts) => {     // a smooth line through [time, value] points that never overshoots them
+            const rise = pts.slice(1).map((q, i) => (q[1] - pts[i][1]) / (q[0] - pts[i][0]));
+            const m = pts.map((_, i) => (i === 0 || i === pts.length - 1 || rise[i - 1] * rise[i] <= 0 ? 0 : 2 * rise[i - 1] * rise[i] / (rise[i - 1] + rise[i])));
+            return (t) => {
+                let i = 0;
+                while (i < pts.length - 2 && t > pts[i + 1][0]) i++;
+                const h = pts[i + 1][0] - pts[i][0], x = clamp((t - pts[i][0]) / h, 0, 1), y = 1 - x;
+                return pts[i][1] * (1 + 2 * x) * y * y + m[i] * h * x * y * y + pts[i + 1][1] * x * x * (3 - 2 * x) - m[i + 1] * h * x * x * y;
+            };
+        };
+        const up = curve([0, 0], [0.11, -2], [0.24, 14], [0.4, 41], [0.54, 51], [0.7, 49], [0.83, 35], [0.95, 12], [land, 1], [1.09, -3], [secs, 0]);       // degrees
+        const down = curve([0, 0], [0.13, 0.1], [0.34, 0.17], [0.54, 0.13], [0.7, 0.14], [0.9, 0.15], [1.06, 0.08], [secs, 0]);
+        const back = curve([0, 0], [0.12, 0.04], [0.4, 0.25], [0.64, 0.3], [0.85, 0.22], [1.02, 0.06], [secs, 0]);
+        const fold = curve([0, 0], [0.12, 0.1], [0.3, 0.9], [0.4, 1], [0.72, 1], [0.86, 0.5], [0.98, 0.06], [land, 0], [secs, 0]);
+        const steps = {
+            FL: [{ from: 0, to: 0.12, at: home.FL, yaw: 0 }, { from: 0.81, to: 1, at: home.FL, yaw: 0 }],
+            FR: [{ from: 0, to: 0.1, at: home.FR, yaw: 0 }, { from: 0.84, to: 1, at: home.FR, yaw: 0 }],
+            BL: one(0, 1, home.BL), BR: one(0, 1, home.BR),
+        };
+        const rearing = (u) => {
+            const t = u * secs, a = -up(t) * RAD, f = fold(t);
+            idle(0);
+            const p = at(T('root'));
+            setRoot(p.add(V(0, -down(t), -back(t))), Q().setFromAxisAngle(X, a * 0.82).multiply(turn(T('root'))));
+            for (const [n, part] of [['spine2', 0.07], ['spine_04', 0.06], ['chest', 0.05]]) spin(n, X, a * part);
+            for (const n of ['rearUprL', 'rearUprR']) spin(n, X, -a * 0.82);        // the hind legs stay under it
+            for (const n of ['neck_01', 'neck_03', 'neck1', 'neck2']) spin(n, X, -a * 0.1);      // the neck stays up, the nose tucks
+            spin('head', X, -a * 0.2);
+            for (const n of ['earL_01', 'earR_01']) spin(n, X, -0.5 * clamp(up(t) / 20, 0, 1));        // ears back
+            for (const [n, part] of [['tail_01', 0.4], ['tail1', 0.25], ['tail2', 0.2]]) spin(n, X, -a * part);
+            for (const [k, phase] of [['FL', 0], ['FR', Math.PI]]) {
+                const paw = f * f * Math.sin(t * Math.PI * 2 * 2.7 + phase), [shoulder, elbow, knee, fetlock] = LEGS[k].chain;
+                spin(shoulder, X, (-12 * f - 5 * paw) * RAD);
+                spin(elbow, X, (-36 * f - 13 * paw) * RAD);
+                spin(knee, X, (86 * f + 20 * paw) * RAD);
+                spin(fetlock, X, 28 * f * RAD);
+            }
+            stance.updateMatrixWorld(true);
+        };
+        make({ name: 'RearUp', secs, keys: 50, pose: rearing, steps, fade: true });
+    }
+
+    const sockets = [];
+    const socket = (name, parent, p) => {
+        stance.updateMatrixWorld(true);
+        const o = rest.get(parent);
+        const s = new THREE.Matrix4().compose(o.p, o.q, V(SCALE, SCALE, SCALE)).invert().multiply(new THREE.Matrix4().makeTranslation(p.x, p.y, p.z));
+        const t = V(), r = Q(), k = V(); s.decompose(t, r, k);
+        sockets.push({ name, parent, t: t.toArray(), r: r.toArray(), s: k.toArray() });
+    };
+    socket('Saddle', 'spine_04', V(0, SEAT.y, 0));
+    socket('BitL', 'head', V(BIT.x, BIT.y, BIT.z - SEAT.z));
+    socket('BitR', 'head', V(-BIT.x, BIT.y, BIT.z - SEAT.z));
+    const lies = V(0, REIN.y, REIN.z - SEAT.z);
+    const neck = ['neck_01', 'neck_02', 'neck_03', 'neck1', 'neck_05', 'neck2'].sort((m, n) => rest.get(m).p.distanceTo(lies) - rest.get(n).p.distanceTo(lies))[0];
+    socket('ReinL', neck, lies.clone().setX(REIN.x));
+    socket('ReinR', neck, lies.clone().setX(-REIN.x));
+
+    await fetch('/__bake', { method: 'POST', body: JSON.stringify({ clips, sockets, stance: { t: stance.position.toArray(), s: SCALE } }) });
+}
+main().catch((e) => fetch('/__fail', { method: 'POST', body: String(e.stack || e) }));
+</script>

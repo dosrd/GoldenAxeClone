@@ -1,0 +1,221 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"/vendor/three/three.module.js","three/addons/":"/vendor/three/addons/"}}</script>
+</head><body>
+<script type="module">
+// Finishes a generated character that bake.mjs has already given the game's skeleton. The generator paints one
+// colour picture and nothing else, so its iron is as dull as its leather and its embers are only orange paint.
+// This page works out from that picture, and from where on the body each dot of it lies, what everything is made of:
+//   1. sorts the mesh into its loose pieces and gives every dot of the picture a place (the recipe's `place`),
+//   2. asks the recipe what each dot of the picture is made of, and writes metal, roughness, glow and relief,
+//   3. lets the recipe repaint small things the generator smudged (eyes, mouth),
+//   4. hands back which vertices ride a plate that must not bend.
+// finish.mjs, which opens this page, writes the result into the GLB.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const post = (p, body) => fetch(p, { method: 'POST', body });
+const log = (...a) => post('/__log', a.map((x) => typeof x === 'string' ? x : JSON.stringify(x)).join(' '));
+window.addEventListener('error', (e) => log('ERROR', e.message, e.filename + ':' + e.lineno));
+window.addEventListener('unhandledrejection', (e) => log('REJECT', String(e.reason && e.reason.stack || e.reason)));
+const { recipe } = await import('/__recipe.js');
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const ramp = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+// --- The body ---
+const gltf = await new GLTFLoader().loadAsync('/__in.glb');
+let mesh = null;
+gltf.scene.traverse((o) => { if (o.isSkinnedMesh) mesh = o; });
+const geo = mesh.geometry, P = geo.attributes.position, UV = geo.attributes.uv, SI = geo.attributes.skinIndex, SW = geo.attributes.skinWeight, I = geo.index;
+const boneNames = mesh.skeleton.bones.map((b) => b.name.replace(/^mixamorig:?/i, '').toLowerCase());
+
+// --- 1. Loose pieces: triangles that share a point in space belong together ---
+const weld = new Map(), id = new Int32Array(P.count);
+for (let i = 0; i < P.count; i++) {
+    const k = `${Math.round(P.getX(i) * 1e5)},${Math.round(P.getY(i) * 1e5)},${Math.round(P.getZ(i) * 1e5)}`;
+    if (!weld.has(k)) weld.set(k, weld.size);
+    id[i] = weld.get(k);
+}
+const up = Int32Array.from({ length: weld.size }, (_, i) => i);
+const find = (a) => { while (up[a] !== a) { up[a] = up[up[a]]; a = up[a]; } return a; };
+for (let f = 0; f < I.count; f += 3) for (const k of [1, 2]) up[find(id[I.getX(f + k)])] = find(id[I.getX(f)]);
+const pieces = new Map();
+const pieceOf = new Array(P.count);
+for (let i = 0; i < P.count; i++) {
+    const r = find(id[i]);
+    if (!pieces.has(r)) pieces.set(r, { tris: 0, verts: [], lo: [9, 9, 9], hi: [-9, -9, -9] });
+    const q = pieces.get(r);
+    q.verts.push(i);
+    [P.getX(i), P.getY(i), P.getZ(i)].forEach((v, c) => { q.lo[c] = Math.min(q.lo[c], v); q.hi[c] = Math.max(q.hi[c], v); });
+    pieceOf[i] = q;
+}
+for (let f = 0; f < I.count; f += 3) pieceOf[I.getX(f)].tris++;
+const all = [...pieces.values()].sort((a, b) => b.tris - a.tris);
+for (const q of all) q.mid = q.lo.map((v, c) => (v + q.hi[c]) / 2);
+all.forEach((q, i) => { q.rank = i; });
+const apart = (q, r) => { let d = Infinity; for (const i of q.verts) for (const k of r.verts) d = Math.min(d, (P.getX(i) - P.getX(k)) ** 2 + (P.getY(i) - P.getY(k)) ** 2 + (P.getZ(i) - P.getZ(k)) ** 2); return Math.sqrt(d); };
+for (const q of all) q.kind = recipe.piece(q, all, apart) || 'body';
+const tally = {};
+for (const q of all) tally[q.kind] = (tally[q.kind] || 0) + 1;
+log('pieces', all.length, tally);
+
+// --- Where every dot of the picture lies on him ---
+const SIZE = 2048;
+const N = SIZE * SIZE;
+const X = new Float32Array(N), Y = new Float32Array(N), Z = new Float32Array(N), NZ = new Float32Array(N);
+const at = new Uint8Array(N);           // 0 nowhere, else 1 + index in `places`
+const places = [];
+const placeIndex = (name) => { let i = places.indexOf(name); if (i < 0) { i = places.length; places.push(name); } return i + 1; };
+const strongest = (i) => { let b = 0, w = -1; for (let k = 0; k < 4; k++) if (SW.getComponent(i, k) > w) { w = SW.getComponent(i, k); b = SI.getComponent(i, k); } return boneNames[b]; };
+{
+    const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+    for (let f = 0; f < I.count; f += 3) {
+        const t = [I.getX(f), I.getX(f + 1), I.getX(f + 2)];
+        a.fromBufferAttribute(P, t[0]); b.fromBufferAttribute(P, t[1]); c.fromBufferAttribute(P, t[2]);
+        n.crossVectors(e1.subVectors(b, a), e2.subVectors(c, a)).normalize();
+        const kind = pieceOf[t[0]].kind, bone = strongest(t[0]);
+        const u = t.map((i) => UV.getX(i) * SIZE - 0.5), v = t.map((i) => UV.getY(i) * SIZE - 0.5);
+        const area = (u[1] - u[0]) * (v[2] - v[0]) - (u[2] - u[0]) * (v[1] - v[0]);
+        if (Math.abs(area) < 1e-9) continue;
+        const x0 = Math.max(0, Math.floor(Math.min(...u) - 0.5)), x1 = Math.min(SIZE - 1, Math.ceil(Math.max(...u) + 0.5));
+        const y0 = Math.max(0, Math.floor(Math.min(...v) - 0.5)), y1 = Math.min(SIZE - 1, Math.ceil(Math.max(...v) + 0.5));
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+            const w1 = ((x - u[0]) * (v[2] - v[0]) - (u[2] - u[0]) * (y - v[0])) / area;
+            const w2 = ((u[1] - u[0]) * (y - v[0]) - (x - u[0]) * (v[1] - v[0])) / area;
+            const w0 = 1 - w1 - w2, out = Math.min(w0, w1, w2);
+            // half a dot over the edge, so no seam is left between two triangles
+            if (out < -0.5 / Math.sqrt(Math.abs(area)) - 1e-6) continue;
+            const k = y * SIZE + x;
+            if (at[k] && out < 0) continue;
+            X[k] = a.x * w0 + b.x * w1 + c.x * w2; Y[k] = a.y * w0 + b.y * w1 + c.y * w2; Z[k] = a.z * w0 + b.z * w1 + c.z * w2;
+            NZ[k] = n.z;
+            at[k] = placeIndex(recipe.place(kind, bone, X[k], Y[k], Z[k]));
+        }
+    }
+}
+let covered = 0;
+for (let k = 0; k < N; k++) if (at[k]) covered++;
+log('picture covered', (covered / N * 100).toFixed(1) + '%', 'places', places);
+
+// --- 2. The picture, and what its dots are made of ---
+const canvas = (s = SIZE) => { const c = document.createElement('canvas'); c.width = c.height = s; return c; };
+const base = canvas();
+const ctx = base.getContext('2d', { willReadFrequently: true });
+ctx.drawImage(mesh.material.map.image, 0, 0, SIZE, SIZE);
+const pic = ctx.getImageData(0, 0, SIZE, SIZE), px = pic.data;
+
+const light = new Float32Array(N);
+for (let k = 0; k < N; k++) light[k] = (0.3 * px[k * 4] + 0.59 * px[k * 4 + 1] + 0.11 * px[k * 4 + 2]) / 255;
+/** A soft copy: three box blurs, as good as a Gaussian. */
+const soften = (src, r) => {
+    let a = Float32Array.from(src), b = new Float32Array(N);
+    for (let pass = 0; pass < 3; pass++) {
+        for (let y = 0; y < SIZE; y++) { let s = 0; const o = y * SIZE; for (let x = -r; x <= r; x++) s += a[o + clamp(x, 0, SIZE - 1)]; for (let x = 0; x < SIZE; x++) { b[o + x] = s / (2 * r + 1); s += a[o + Math.min(SIZE - 1, x + r + 1)] - a[o + Math.max(0, x - r)]; } }
+        for (let x = 0; x < SIZE; x++) { let s = 0; for (let y = -r; y <= r; y++) s += b[clamp(y, 0, SIZE - 1) * SIZE + x]; for (let y = 0; y < SIZE; y++) { a[y * SIZE + x] = s / (2 * r + 1); s += b[Math.min(SIZE - 1, y + r + 1) * SIZE + x] - b[Math.max(0, y - r) * SIZE + x]; } }
+    }
+    return a;
+};
+// Softened over the painted pieces only: what fills the gaps between them must not cast an edge into the relief.
+const mask = Float32Array.from(at, (v) => (v ? 1 : 0));
+const inside = (src, r) => { const a = soften(src.map((v, k) => v * mask[k]), r), b = soften(mask, r); return a.map((v, k) => (b[k] > 1e-3 ? v / b[k] : 0)); };
+const fine = inside(light, 2), broad = inside(light, 9);
+
+const metal = new Float32Array(N), rough = new Float32Array(N).fill(0.7), hot = new Float32Array(N), relief = new Float32Array(N);
+const dot = { r: 0, g: 0, b: 0, hue: 0, sat: 0, val: 0, x: 0, y: 0, z: 0, nz: 0, light: 0, grain: 0 };
+const made = { metal: 0, rough: 0.7, hot: 0, relief: 0.5, gain: 1 };
+for (let k = 0; k < N; k++) {
+    if (!at[k]) continue;
+    const r = px[k * 4], g = px[k * 4 + 1], b = px[k * 4 + 2], hi = Math.max(r, g, b), lo = Math.min(r, g, b), d = hi - lo;
+    dot.r = r; dot.g = g; dot.b = b; dot.val = hi / 255; dot.sat = hi ? d / hi : 0;
+    dot.hue = !d ? 0 : hi === r ? (60 * ((g - b) / d) + 360) % 360 : hi === g ? 60 * ((b - r) / d) + 120 : 60 * ((r - g) / d) + 240;
+    dot.x = X[k]; dot.y = Y[k]; dot.z = Z[k]; dot.nz = NZ[k]; dot.light = light[k]; dot.grain = light[k] - fine[k];
+    Object.assign(made, { metal: 0, rough: 0.7, hot: 0, relief: 0.5, gain: 1 });
+    recipe.made(places[at[k] - 1], dot, made, ramp);
+    metal[k] = clamp(made.metal); rough[k] = clamp(made.rough, 0.05, 1); hot[k] = clamp(made.hot);
+    // Scratches and grain stand out of the surface; a burning crack is a gap in it.
+    relief[k] = ((light[k] - fine[k]) * 1.6 + (fine[k] - broad[k]) * 0.9) * made.relief - 0.10 * hot[k];
+    if (made.gain !== 1) for (let c = 0; c < 3; c++) px[k * 4 + c] = clamp(px[k * 4 + c] * (Array.isArray(made.gain) ? made.gain[c] : made.gain), 0, 255);
+}
+
+// --- 3. Small repairs to the painting ---
+if (recipe.paint) for (let k = 0; k < N; k++) {
+    if (!at[k]) continue;
+    dot.x = X[k]; dot.y = Y[k]; dot.z = Z[k]; dot.nz = NZ[k];
+    const p = recipe.paint(places[at[k] - 1], dot, ramp);
+    if (!p) continue;
+    for (let c = 0; c < 3; c++) px[k * 4 + c] = px[k * 4 + c] * (1 - p.cover) + p.colour[c] * p.cover;
+    if (p.hot) hot[k] = Math.max(hot[k], p.hot * p.cover);
+    if (p.rough !== undefined) rough[k] = rough[k] * (1 - p.cover) + p.rough * p.cover;
+}
+ctx.putImageData(pic, 0, 0);
+
+// Spread every map a little past the edge of its piece, or the gaps between pieces would show as seams.
+{
+    let edge = [];
+    const done = Uint8Array.from(at);
+    const near = [-1, 1, -SIZE, SIZE];
+    for (let k = SIZE; k < N - SIZE; k++) if (!done[k] && near.some((o) => done[k + o])) edge.push(k);
+    for (let step = 0; step < 14 && edge.length; step++) {
+        const next = [];
+        for (const k of edge) {
+            let n = 0, m = 0, r = 0, h = 0, e = 0;
+            for (const o of near) if (done[k + o] === 1 || (done[k + o] && done[k + o] !== 255)) { n++; m += metal[k + o]; r += rough[k + o]; h += hot[k + o]; e += relief[k + o]; }
+            if (n) { metal[k] = m / n; rough[k] = r / n; hot[k] = h / n; relief[k] = e / n; }
+        }
+        for (const k of edge) done[k] = 1;
+        for (const k of edge) for (const o of near) { const j = k + o; if (j >= SIZE && j < N - SIZE && !done[j]) { done[j] = 255; next.push(j); } }
+        for (const j of next) done[j] = 0;
+        edge = [...new Set(next)];
+    }
+}
+
+// --- The maps. Metal, roughness, glow and relief are stored at half size. ---
+const HALF = SIZE / 2;
+const half = (src) => { const o = new Float32Array(HALF * HALF); for (let y = 0; y < HALF; y++) for (let x = 0; x < HALF; x++) { const k = y * 2 * SIZE + x * 2; o[y * HALF + x] = (src[k] + src[k + 1] + src[k + SIZE] + src[k + SIZE + 1]) / 4; } return o; };
+const draw = (fill) => { const c = canvas(HALF), g = c.getContext('2d'), d = g.createImageData(HALF, HALF); for (let k = 0; k < HALF * HALF; k++) { fill(k, d.data, k * 4); d.data[k * 4 + 3] = 255; } g.putImageData(d, 0, 0); return c; };
+const hM = half(metal), hR = half(rough), hH = half(relief);
+const surface = draw((k, o, i) => { o[i] = 255; o[i + 1] = hR[k] * 255; o[i + 2] = hM[k] * 255; });
+
+// What burns, with the iron beside it heated to a dull red
+const warm = soften(hot, 5);
+// A crack is only a dot or two wide: averaged down it would go out, so most of its brightest dot is kept.
+const brightest = (src) => { const o = new Float32Array(HALF * HALF); for (let y = 0; y < HALF; y++) for (let x = 0; x < HALF; x++) { const k = y * 2 * SIZE + x * 2; o[y * HALF + x] = Math.max(src[k], src[k + 1], src[k + SIZE], src[k + SIZE + 1]); } return o; };
+const hWarm = half(warm), hHot = half(hot).map((v, k) => v * 0.35), top = brightest(hot);
+for (let k = 0; k < top.length; k++) hHot[k] += top[k] * 0.65;
+const full = half(light);
+const glow = draw((k, o, i) => {
+    const h = hHot[k], w = clamp(hWarm[k] * 1.5) * 0.16, bright = ramp(0.2, 0.62, full[k]);
+    o[i] = clamp(h + w) * 255;
+    o[i + 1] = clamp(h * (0.27 + 0.45 * bright) + w * 0.16) * 255;
+    o[i + 2] = clamp(h * (0.05 + 0.26 * bright) + w * 0.02) * 255;
+});
+
+// Relief as a normal map: right is +X, up is +Y
+const strength = recipe.relief ?? 7;
+const bumps = draw((k, o, i) => {
+    const x = k % HALF, y = (k / HALF) | 0;
+    const l = hH[y * HALF + Math.max(0, x - 1)], r = hH[y * HALF + Math.min(HALF - 1, x + 1)], t = hH[Math.max(0, y - 1) * HALF + x], b = hH[Math.min(HALF - 1, y + 1) * HALF + x];
+    const nx = (l - r) * strength, ny = (b - t) * strength, m = 1 / Math.hypot(nx, ny, 1);
+    o[i] = (nx * m * 0.5 + 0.5) * 255; o[i + 1] = (ny * m * 0.5 + 0.5) * 255; o[i + 2] = (m * 0.5 + 0.5) * 255;
+});
+
+const b64 = async (c, type, quality) => { const u = new Uint8Array(await (await new Promise((r) => c.toBlob(r, type, quality))).arrayBuffer()); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+const share = (a) => { let n = 0; for (let k = 0; k < N; k++) if (at[k] && a[k] > 0.5) n++; return (n / covered * 100).toFixed(1) + '%'; };
+log('metal', share(metal), 'burning', share(hot));
+
+// --- 4. Which vertices ride a stiff plate ---
+// Layered plates slide over each other: the first hardly turns with the limb, the last goes most of the way. A dot of
+// plate is shared between the two joints by how far out along the limb it lies; a spike or a rivet goes as one.
+const stiff = (recipe.stiff || []).map(({ kinds, whole, from, to, ...plate }) => {
+    const verts = [], outer = [];
+    for (const q of all) if (kinds.includes(q.kind)) for (const i of q.verts) { verts.push(i); outer.push(+clamp(((whole.includes(q.kind) ? q.mid[0] : P.getX(i)) - from) / (to - from)).toFixed(4)); }
+    return { ...plate, verts, outer };
+});
+
+await post('/__finish', JSON.stringify({
+    base: await b64(base, 'image/jpeg', 0.95), surface: await b64(surface, 'image/png'), glow: await b64(glow, 'image/jpeg', 0.93), bumps: await b64(bumps, 'image/png'),
+    stiff, marks: recipe.marks || [],
+    count: P.count,
+}));
+</script>
+</body></html>

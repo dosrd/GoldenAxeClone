@@ -1,969 +1,1093 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-
+import { RenderPipeline } from './render/pipeline.js';
+import { LightPool, VirtualLight } from './render/lights.js';
 import { SoundEngine } from './audio.js';
 import { HeroVoiceEngine } from './voice.js';
 import { SkyFirebird, preloadSkyBirdModel } from './skyBirds.js';
 import { WildDog3D, preloadWildDogModels } from './wildDog.js';
 import { MixamoAnimRetargeter } from './animRetarget.js';
-import { StageWorld3D, ROAD_MIN_X, ROAD_MAX_X, ROAD_MIN_Z, ROAD_MAX_Z } from './world.js';
+import { StageWorld3D, ROAD_MIN_Z, ROAD_MAX_Z } from './world.js';
 import { VfxManager } from './vfx.js';
+import { GraveFx } from './graveFx.js';
 import { Fighter3D, loadCachedModel } from './fighter.js';
+import { CombatDirector } from './ai.js';
+import { BossMoves } from './bossMoves.js';
+import { Hud } from './hud.js';
+import { LootRunner } from './runner.js';
+import { SlaveCaravan } from './caravan.js';
+import { Grapple } from './grapple.js';
+import { preloadWarHorse } from './warHorse.js';
+import { Cavalry, preloadCavalry } from './cavalry.js';
+import { Interlude } from './interlude.js';
+import { Finale } from './finale.js';
 import {
-    HEROES,
-    ENEMY_ARCHETYPES,
-    STAGES,
-    MAX_ENERGY,
-    ENERGY_PER_BAR,
-    MELEE_DAMAGE,
-    BOSS_GUARD_MIN_HP,
-    getHeroMagicTier,
+    HEROES, ENEMY_ARCHETYPES, CAPTIVE_MODELS, STAGES, DIFFICULTIES, HERO_POWER_NAME,
+    VALOR_MAX, ART_LEVELS, ART_UNIT_POWER, ART_REACH, ART_LOCKOUT, RUNNER_MODEL, MELEE_DAMAGE, stageCaptives, stageNeed, rescueTitle, RESCUE_NEED,
 } from './stages.js';
 
-class GoldenAxeWebGame {
+const SETTINGS_KEY = 'ziklag.settings.v1';
+const SAVE_KEY = 'ziklag.save.v1';
+// Campaign totals carried in a save, written at the start of every chapter.
+const SAVED_STATS = ['score', 'kills', 'bestCombo', 'damageTaken', 'revivesUsed', 'captivesFreed', 'captivesLost', 'rescueStreak', 'rescueBoon', 'parries', 'campaignTime', 'valor', 'bonusMaxHp'];
+// What a chapter played again is put back to.
+const CHAPTER_START_STATS = ['captivesFreed', 'captivesLost', 'rescueStreak', 'rescueBoon', 'score', 'valor', 'bonusMaxHp'];
+const RESCUE_SCORE = 1000;       // for each person freed, before the streak
+const VALOR_CAP = VALOR_MAX * ART_LEVELS;
+const SPOILS_TIME = 5;           // seconds to gather the rewards once the last boss is down; then the chapter ends
+const SPOILS_LEAST = 2.4;        // never sooner than this, even with everything picked up
+const CIRCLE_DRAIN = 0.2;        // share of the hero's full health a boss's burning circle takes each second (times enemyDamage)
+const CIRCLE_TICK = 0.25;
+// The select screen's line-up: evenly spread and centred, closing up as the company grows.
+const HERO_GAP = Math.min(2.5, 8 / Math.max(1, HEROES.length - 1));
+const HERO_XS = HEROES.map((_, i) => (i - (HEROES.length - 1) / 2) * HERO_GAP);
+const ATTACK_STATES = ['ATTACK_1', 'ATTACK_2', 'ATTACK_3', 'SPIN', 'WHIRLWIND'];
+const MOVE_LOCKED = ['ATTACK_1', 'ATTACK_2', 'ATTACK_3', 'SPIN', 'WHIRLWIND', 'MAGIC', 'HIT', 'KNOCKDOWN', 'GET_UP', 'DEAD', 'DASH', 'KICK', 'KNEE', 'BACKHAND', 'DIVE', 'RECOVER', 'HELD'];
+const LIGHTS_BY_QUALITY = { low: 1, medium: 2, high: 3, ultra: 3 };
+const AMBIENCE_BY_ENV = { ashes: 'fire', negev: 'wind', besor: 'stream', thornwood: 'forest', nightpass: 'rain', hollow: 'forest', camp: 'fire', palace: 'fire', stronghold: 'wind' };
+// Chapter order of saves written before chapters were stored by id.
+const LEGACY_STAGE_IDS = ['ashes', 'negev', 'besor', 'nightpass', 'camp', 'stronghold'];
+
+// Below this, whoever is falling is not coming back.
+const FALL_DEATH_Y = -7;
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
+
+function loadSettings() {
+    const base = { quality: 'auto', sound: true, voice: true, voiceChosen: false, shake: true, musicVolume: 0.6, sfxVolume: 0.9, difficulty: 'warrior', hero: 0 };
+    try {
+        const saved = { ...base, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
+        // Hero voice is on unless the player has switched it off themselves.
+        if (!saved.voiceChosen) saved.voice = true;
+        return saved;
+    } catch {
+        return base;
+    }
+}
+
+class Game {
     constructor() {
+        this.settings = loadSettings();
+        this.hud = new Hud();
         this.canvas = document.getElementById('game-canvas');
-        this.sound = new SoundEngine();
-        this.voice = new HeroVoiceEngine((line) => this.showHeroSpeechBubble(line));
-        this.retargeter = new MixamoAnimRetargeter();
 
-        // Three.js Renderer + PBR Environment + 4× MSAA HalfFloat Selective Bloom
-        // (Explicit MSAA render target fixes EffectComposer's default 0× AA jagged edges!)
-        const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-        this.renderer = new THREE.WebGLRenderer({
-            canvas: this.canvas,
-            antialias: true,
-            powerPreference: 'high-performance',
-        });
-        this.renderer.setPixelRatio(pixelRatio);
-        this.renderer.setSize(window.innerWidth, window.innerHeight);
-        this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        this.renderer.toneMappingExposure = 1.18;
-        this.renderer.shadowMap.enabled = true;
-        this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-
+        this.pipeline = new RenderPipeline(this.canvas, { quality: this.settings.quality });
+        this.renderer = this.pipeline.renderer;
         this.scene = new THREE.Scene();
-        this.camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.2, 220);
+        this.camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.3, 600);
+        this.camera.position.set(0, 2.6, 9.6);
+        this.camera.lookAt(0, 1.4, -0.4);
 
-        const pmrem = new THREE.PMREMGenerator(this.renderer);
-        this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-        this.scene.environmentIntensity = 0.78;
-        pmrem.dispose();
-
-        let msaaTarget = null;
-        try {
-            if (this.renderer.capabilities.isWebGL2) {
-                msaaTarget = new THREE.WebGLRenderTarget(
-                    Math.max(1, Math.floor(window.innerWidth * pixelRatio)),
-                    Math.max(1, Math.floor(window.innerHeight * pixelRatio)),
-                    {
-                        type: THREE.HalfFloatType,
-                        samples: 4,
-                    }
-                );
-            }
-        } catch (err) {
-            console.warn('MSAA HalfFloat render target unavailable, falling back:', err);
-            msaaTarget = null;
-        }
-        this.composer = msaaTarget
-            ? new EffectComposer(this.renderer, msaaTarget)
-            : new EffectComposer(this.renderer);
-        this.composer.setPixelRatio(pixelRatio);
-        this.composer.setSize(window.innerWidth, window.innerHeight);
-        this.composer.addPass(new RenderPass(this.scene, this.camera));
-        this.bloomPass = new UnrealBloomPass(
-            new THREE.Vector2(window.innerWidth, window.innerHeight),
-            0.22,
-            0.35,
-            0.92
-        );
-        this.composer.addPass(this.bloomPass);
-        this.composer.addPass(new OutputPass());
-
-        this.world = new StageWorld3D(this.scene);
+        this.world = new StageWorld3D(this.scene, this.pipeline);
+        this.lightPool = new LightPool(this.scene, LIGHTS_BY_QUALITY[this.pipeline.qualityName] || 2);
+        this.lightFocus = new THREE.Vector3();
         this.vfx = new VfxManager(this.scene);
+        this.sound = new SoundEngine();
+        this.voice = new HeroVoiceEngine((line, speaker, dur) => {
+            // the battle subtitle belongs to the fight HUD, which the title screen hides: there the line goes under the hero's name
+            if (this.mode === 'TITLE') this.hud.heroQuote(line, dur || 3.2);
+            else this.hud.subtitle(line, dur || 2.6, speaker || '');
+        });
+        this.retargeter = new MixamoAnimRetargeter();
+        this.director = new CombatDirector(this);
+        this.grapple = new Grapple(this);
+        this.interlude = new Interlude(this);   // the night vigil shown between chapters
+        this.finale = new Finale(this);         // the breaking of the great gate, when the last chapter is won
 
-        this.selectGroup = new THREE.Group();
-        this.scene.add(this.selectGroup);
         this.playGroup = new THREE.Group();
-        this.scene.add(this.playGroup);
+        this.selectGroup = new THREE.Group();
+        this.scene.add(this.playGroup, this.selectGroup);
+        this.graveFx = new GraveFx(this.playGroup);
+        this.bossMoves = new BossMoves(this);
+        this.cavalry = new Cavalry(this);       // the Horde's riders and their horses
 
-        // Game state
+        // Soft key light that travels with the fight so fighters always read against the scene.
+        this.heroLight = new VirtualLight(0xfff0de, 0, 15, 1.5);
+        this.heroLight.priority = 3;
+        this.playGroup.add(this.heroLight);
+
+        this.clock = new THREE.Clock();
         this.mode = 'LOADING';
-        this.selectedHeroIdx = 0;
+        this.paused = false;
+        this.loadSeq = 0;
+        this.chapterIsReady = false;
+
+        this.heroIdx = clamp(this.settings.hero | 0, 0, HEROES.length - 1);
+        this.difficulty = DIFFICULTIES.find((d) => d.id === this.settings.difficulty) || DIFFICULTIES[1];
+
+        // Entities
+        this.player = null;
+        this.enemies = [];
+        this.wildDogs = [];
+        this.skyBirds = [];
+        this.caravans = [];          // the chapter's slave wagons, in the order they are met
+        this.caravan = null;         // the one being fought over
+        this.runner = null;
+        this.runnersLeft = 0;
+        this.runnerTimer = 0;
+        this.runnerSeen = false;
+        this.artStrikes = [];
+        this.artCooldown = 0;
+        this.kickHit = new Set();
+        this.queuedHeroIdx = null;
+        this.queuedFighter = null;
+        this.queueSeq = 0;
+        this.fallenHeroes = [];
         this.selectFighters = [];
         this.heroPickTargets = [];
-        this.selectRing = null;
-        this.selectSpot = null;
-        this.lastHeroPickIdx = -1;
-        this.lastHeroPickTime = 0;
+        this.barEntities = [];
 
+        // Stage state
         this.stageIdx = 0;
+        this.stageMinX = -6;
+        this.stageMaxX = 92;
+        this.camX = 0;
         this.waveIdx = 0;
         this.waveActive = false;
         this.spawningWave = false;
-        this.loadSeq = 0;
-        this.waveLockX = ROAD_MAX_X;
-        this.pendingReinforcements = [];
         this.spawningReinforcements = false;
-        this.stageClearTimer = 0;
-        this.dialogQueue = [];
-        this.dialogAfter = null;
-
-        this.player = null;
-        this.enemies = [];
-        this.skyBirds = [];
-        this.wildDogs = [];
-        this.villagers = [];
-        this.villagerRoster = [];
-        this.villagerNextIdx = 0;
-        this.villagerSpawnTimer = 0;
-        this.heroSpeechTimer = 0;
-        // Authentic EnemiesManager.java 2-slot flanking system!
-        this.leftAttacker = null;
-        this.rightAttacker = null;
-
-        this.hpBarEls = new Map();
-        this.camX = 0;
+        this.pendingReinforcements = [];
+        this.waveLockX = 0;
+        this.bossEnemy = null;
+        this.bossFoes = [];          // every boss sharing the plate (the Twin Reavers are two)
+        this.bossIntroDone = false;
+        this.bossTalkTimer = 0;
+        this.bossGloatTimer = 0;
+        this.bossRituals = [];       // bosses lying struck down while they take a follower's life
+        this.bossPhaseShown = 1;
+        this.hintsSeen = {};
+        this.spoils = null;          // set between the last enemy falling and the victory cheer
+        this.magicFreezeTimer = 0;
+        this.hitStopTimer = 0;
+        this.slowMoTimer = 0;
         this.shakeTimer = 0;
         this.shakeMag = 0;
-        this.hitStopTimer = 0;
-        this.magicFreezeTimer = 0;
+        this.stageClearTimer = 0;
+        this.dialogLines = null;
+        this.dialogIdx = 0;
 
-        // Run telemetry matching original Player.java Strength Rating
-        this.score = 0;
-        this.kills = 0;
-        this.killsSinceHealthDrop = 0;
-        this.magicUsed = 0;
-        this.damageTaken = 0;
-        this.usedLives = 1;
-        this.comboCount = 0;
-        this.comboDecayTimer = 0;
+        // Campaign state
+        this.resetCampaignStats();
 
-        // Keyboard & Mouse input state
+        // Input
         this.keys = new Set();
-        this.lastTapDir = 0;
-        this.lastTapTime = 0;
         this.isSprinting = false;
-
-        this.raycaster = new THREE.Raycaster();
-        this.mouseNdc = new THREE.Vector2();
-        this.groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-        this.mouseHitPt = new THREE.Vector3();
+        this.lastArrowTap = { code: '', time: 0 };
         this.mouseDown = false;
         this.mouseBlockHeld = false;
         this.mouseMoveTarget = null;
         this.mouseAttackTarget = null;
         this.mouseSprint = false;
         this.lastGroundClickTime = 0;
+        this.raycaster = new THREE.Raycaster();
+        this.mouseNdc = new THREE.Vector2();
+        this.groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+        this.mouseHitPt = new THREE.Vector3();
+        this.prevPlayerState = 'IDLE';
+        this.attackSerial = 0;
 
-        this.clock = new THREE.Clock();
-        this.projVec = new THREE.Vector3();
+        this.pipeline.onQualityChanged = (q, name) => this.onQualityChanged(q, name);
+        this.sound.muted = !this.settings.sound;
+        this.sound.musicVolume = this.settings.musicVolume;
+        this.sound.sfxVolume = this.settings.sfxVolume;
+        this.voice.enabled = this.settings.voice;
 
-        this.bindDom();
+        this.bindUi();
         this.bindEvents();
+        this.onResize();
         this.boot();
     }
 
-    bindDom() {
-        this.ui = {
-            loading: document.getElementById('loading-screen'),
-            loadingBar: document.getElementById('loading-bar-fill'),
-            loadingLabel: document.getElementById('loading-label'),
+    resetCampaignStats() {
+        this.score = 0;
+        this.kills = 0;
+        this.comboCount = 0;
+        this.bestCombo = 0;
+        this.comboDecayTimer = 0;
+        this.damageTaken = 0;
+        this.revivesUsed = 0;
+        this.captivesFreed = 0;
+        this.captivesLost = 0;
+        this.rescueStreak = 0;       // wagons opened one after another, without one getting away
+        this.rescueBoon = 0;         // what the last chapter's rescues did to this one's revives: +1, 0 or -1
+        this.parries = 0;
+        this.campaignTime = 0;
+        this.valor = 0;
+        this.bonusMaxHp = 0;
+    }
 
-            heroSelect: document.getElementById('hero-select-overlay'),
-            heroCards: document.getElementById('hero-cards'),
-            heroStartBtn: document.getElementById('btn-start-quest'),
-            selectStageJump: document.getElementById('select-stage-jump'),
-
-            hud: document.getElementById('game-hud'),
-            heroPortrait: document.getElementById('hud-portrait'),
-            heroName: document.getElementById('hud-hero-name'),
-            heroLives: document.getElementById('hud-lives'),
-            hpFill: document.getElementById('hud-hp-fill'),
-            hpText: document.getElementById('hud-hp-text'),
-            potionRow: document.getElementById('hud-potions'),
-            magicLabel: document.getElementById('hud-magic-label'),
-            magicRow: document.getElementById('hud-magic-row'),
-            stageTitle: document.getElementById('hud-stage-title'),
-            scoreVal: document.getElementById('hud-score'),
-            comboBadge: document.getElementById('hud-combo'),
-            goPrompt: document.getElementById('go-indicator'),
-            banner: document.getElementById('center-banner'),
-            stageSelectHud: document.getElementById('hud-stage-select'),
-            muteBtn: document.getElementById('btn-mute'),
-            voiceBtn: document.getElementById('btn-voice'),
-            controlsBtn: document.getElementById('btn-controls'),
-            heroMenuBtn: document.getElementById('btn-hero-menu'),
-            blockBtn: document.getElementById('btn-block-hold'),
-            speechBubble: document.getElementById('hero-speech-bubble'),
-
-            bossBox: document.getElementById('boss-hud'),
-            bossName: document.getElementById('boss-name'),
-            bossFill: document.getElementById('boss-hp-fill'),
-
-            worldBars: document.getElementById('world-hp-bars'),
-            damageLayer: document.getElementById('damage-popups'),
-
-            dialogOverlay: document.getElementById('dialog-overlay'),
-            dialogSpeaker: document.getElementById('dialog-speaker'),
-            dialogText: document.getElementById('dialog-text'),
-            dialogBtn: document.getElementById('btn-dialog-next'),
-
-            oldMapOverlay: document.getElementById('old-map-overlay'),
-            oldMapTitle: document.getElementById('old-map-title'),
-            oldMapText: document.getElementById('old-map-text'),
-            oldMapTrail: document.getElementById('old-map-trail'),
-            oldMapBtn: document.getElementById('btn-map-continue'),
-
-            endOverlay: document.getElementById('end-overlay'),
-            endTitle: document.getElementById('end-title'),
-            endSubtitle: document.getElementById('end-subtitle'),
-            endStats: document.getElementById('end-stats'),
-            endGrade: document.getElementById('end-grade'),
-            endPrimaryBtn: document.getElementById('btn-end-primary'),
-            endHeroBtn: document.getElementById('btn-end-hero'),
-
-            controlsModal: document.getElementById('controls-modal'),
-            controlsClose: document.getElementById('btn-controls-close'),
-        };
-
-        for (const sel of [this.ui.selectStageJump, this.ui.stageSelectHud]) {
-            sel.innerHTML = '';
-            STAGES.forEach((st, idx) => {
-                const opt = document.createElement('option');
-                opt.value = String(idx);
-                opt.textContent = st.title;
-                sel.appendChild(opt);
-            });
+    saveSettings() {
+        try {
+            localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
+        } catch {
+            // Storage can be unavailable (private mode); settings then last for the session only.
         }
+    }
+
+    // ---- saved progress (browser storage) ----
+    readSave() {
+        try {
+            const d = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
+            if (!d || typeof d.stage !== 'number' || !HEROES[d.hero]) return null;
+            // A chapter is saved by id, so adding one to the campaign never moves a saved game.
+            const id = d.stageId || LEGACY_STAGE_IDS[d.stage];
+            const idx = STAGES.findIndex((st) => st.id === id);
+            if (idx < 0) return null;
+            d.stage = idx;
+            return d;
+        } catch {
+            return null;
+        }
+    }
+
+    /** Called at the start of every chapter: the campaign resumes from here. */
+    writeSave(stageIdx = this.stageIdx) {
+        const d = { v: 2, hero: this.heroIdx, difficulty: this.difficulty.id, stage: stageIdx, stageId: STAGES[stageIdx].id, savedAt: Date.now() };
+        for (const k of SAVED_STATS) d[k] = this[k];
+        try {
+            localStorage.setItem(SAVE_KEY, JSON.stringify(d));
+            return true;
+        } catch {
+            return false; // storage unavailable (private mode): the game still plays, it just cannot resume
+        }
+    }
+
+    clearSave() {
+        try {
+            localStorage.removeItem(SAVE_KEY);
+        } catch {
+            // nothing to clear
+        }
+    }
+
+    refreshContinue() {
+        const d = this.readSave();
+        if (!d) {
+            this.hud.setContinue(null);
+            return;
+        }
+        const stage = STAGES[d.stage];
+        const diff = DIFFICULTIES.find((x) => x.id === d.difficulty) || DIFFICULTIES[1];
+        this.hud.setContinue({
+            label: `Continue — ${stage.subtitle}`,
+            detail: `${stage.title} · ${this.hero.name} · ${diff.name} · ${d.captivesFreed || 0} freed`,
+        });
+    }
+
+    continueCampaign() {
+        if (this.mode !== 'TITLE') return;
+        const d = this.readSave();
+        if (!d) return;
+        this.sound.ensureContext();
+        this.sound.playUi(700);
+        // The save gives the chapter, the difficulty and the tallies. The champion is whoever is picked on the
+        // title screen: taking the save's hero here made Continue (and Enter, once a save exists) always start
+        // as the hero who fought last, whatever had just been chosen.
+        this.setDifficulty(d.difficulty);
+        this.resetCampaignStats();
+        for (const k of SAVED_STATS) if (typeof d[k] === 'number') this[k] = d[k];
+        this.loadStage(d.stage, {});
+    }
+
+    get hero() {
+        return HEROES[this.heroIdx];
+    }
+
+    // =====================================================================
+    // Boot & UI wiring
+    // =====================================================================
+    async boot() {
+        try {
+            this.hud.setLoading(0.02, 'Loading motion capture');
+            await this.retargeter.preloadAll((pct) => this.hud.setLoading(0.02 + pct * 0.38, 'Loading motion capture'));
+
+            let done = 0;
+            this.hud.setLoading(0.4, 'Loading champions');
+            await Promise.all(HEROES.map((h) => loadCachedModel(h.model).then(() => {
+                done++;
+                this.hud.setLoading(0.4 + (done / HEROES.length) * 0.2, 'Loading champions');
+            })));
+
+            await this.world.preload((r, label) => this.hud.setLoading(0.6 + r * 0.36, label || 'Building the world'));
+
+            this.hud.setLoading(0.97, 'Raising the gate');
+            await this.buildTitleScene();
+            await this.enterTitle();
+            this.hud.setLoading(1, '');
+            this.hud.hideLoading();
+            this.renderer.setAnimationLoop(() => this.loop());
+            // Preview a night vigil without playing up to it: ?vigil=4 shows the night before
+            // Chapter IV, and &hero=1..4 picks who kneels. Nothing is saved, and it ends at the title.
+            const query = new URLSearchParams(window.location.search);
+            if (query.has('vigil')) {
+                const who = parseInt(query.get('hero'), 10);
+                if (who >= 1 && who <= HEROES.length) this.heroIdx = who - 1;
+                this.interlude.begin(clamp((parseInt(query.get('vigil'), 10) || 2) - 1, 1, STAGES.length - 1), { preview: true });
+            }
+        } catch (err) {
+            console.error('Boot failed:', err);
+            this.hud.fatal(`The game could not start.\n${err && err.message ? err.message : err}`);
+        }
+    }
+
+    bindUi() {
+        const el = this.hud.el;
+        this.hud.buildTitle({
+            heroes: HEROES,
+            difficulties: DIFFICULTIES,
+            stages: STAGES,
+            powerName: HERO_POWER_NAME,
+            onHero: (i) => { this.sound.ensureContext(); this.selectHero(i); },
+            onDifficulty: (id) => this.setDifficulty(id),
+            onQueueHero: (i) => this.queueHero(i),
+            onBegin: () => this.beginCampaign(),
+            onContinue: () => this.continueCampaign(),
+            onSettings: () => this.openSettings(),
+        });
+        this.hud.buildSettings({
+            onQuality: (q) => {
+                this.settings.quality = q;
+                this.pipeline.setQuality(q);
+                this.saveSettings();
+                this.refreshSettingsUi();
+                if (this.paused || this.mode === 'TITLE') this.renderOnce();
+            },
+            onSound: (on) => {
+                this.settings.sound = on;
+                if (this.sound.muted === on) this.sound.toggleMute();
+                this.saveSettings();
+            },
+            onVoice: (on) => {
+                this.settings.voice = on;
+                this.settings.voiceChosen = true;
+                if (this.voice.enabled !== on) this.voice.toggle();
+                this.saveSettings();
+            },
+            onShake: (on) => {
+                this.settings.shake = on;
+                this.saveSettings();
+            },
+            onMusicVolume: (v) => {
+                this.settings.musicVolume = v;
+                this.sound.setMusicVolume(v);
+                this.saveSettings();
+            },
+            onSfxVolume: (v, done) => {
+                this.settings.sfxVolume = v;
+                this.sound.setSfxVolume(v);
+                this.saveSettings();
+                if (done) this.sound.playSlash(false);
+            },
+        });
+        this.hud.setDifficulty(this.difficulty.id);
+        this.refreshSettingsUi();
+
+        el.pauseBtn.addEventListener('click', () => this.togglePause());
+        el.resume.addEventListener('click', () => this.togglePause(false));
+        el.pauseClose.addEventListener('click', () => this.togglePause(false));
+        el.restart.addEventListener('click', () => {
+            this.togglePause(false);
+            this.loadStage(this.stageIdx, { retry: true });
+        });
+        el.quit.addEventListener('click', () => {
+            this.togglePause(false);
+            this.enterTitle();
+        });
+        el.chapterBtn.addEventListener('click', () => this.continueFromChapter());
+        el.dialogBtn.addEventListener('click', () => this.advanceDialog());
+        el.endPrimary.addEventListener('click', () => this.onEndPrimary());
+        el.endTitleBtn.addEventListener('click', () => this.enterTitle());
+    }
+
+    refreshSettingsUi() {
+        this.hud.setSettings({
+            quality: this.settings.quality,
+            activeQuality: this.pipeline.qualityName,
+            sound: this.settings.sound,
+            voice: this.settings.voice,
+            shake: this.settings.shake,
+            musicVolume: this.settings.musicVolume,
+            sfxVolume: this.settings.sfxVolume,
+        });
     }
 
     bindEvents() {
-        window.addEventListener('resize', () => {
-            const w = window.innerWidth;
-            const h = window.innerHeight;
-            const pr = Math.min(window.devicePixelRatio || 1, 2);
-            this.camera.aspect = w / h;
-            this.camera.updateProjectionMatrix();
-            this.renderer.setPixelRatio(pr);
-            this.renderer.setSize(w, h);
-            this.composer.setPixelRatio(pr);
-            this.composer.setSize(w, h);
-        });
-
+        window.addEventListener('resize', () => this.onResize());
+        // Browsers only allow sound after a gesture; the first one starts the score.
+        const unlock = () => this.sound.ensureContext();
+        window.addEventListener('pointerdown', unlock, { capture: true });
+        window.addEventListener('keydown', unlock, { capture: true });
         window.addEventListener('keydown', (e) => this.onKeyDown(e));
         window.addEventListener('keyup', (e) => this.onKeyUp(e));
-
-        // Full Mouse Control on 3D Canvas (Hero Select clicking + In-Game move & combat!)
-        this.canvas.addEventListener('pointerdown', (e) => this.onCanvasPointerDown(e));
-        this.canvas.addEventListener('pointermove', (e) => this.onCanvasPointerMove(e));
-        window.addEventListener('pointerup', () => {
+        window.addEventListener('blur', () => {
+            this.keys.clear();
+            this.isSprinting = false;
             this.mouseDown = false;
         });
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden && this.mode === 'PLAYING' && !this.paused) this.togglePause(true);
+        });
+        this.canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
+        this.canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
+        window.addEventListener('pointerup', () => { this.mouseDown = false; });
         this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
-        // Click HUD magic potions/label to cast Hero Magic with mouse!
-        if (this.ui.magicRow) {
-            this.ui.magicRow.addEventListener('click', () => {
-                this.sound.ensureContext();
-                if (this.mode === 'PLAYING') this.castHeroMagic();
-            });
-        }
-
-        this.ui.heroStartBtn.addEventListener('click', () => {
-            this.sound.ensureContext();
-            this.sound.playUi(680);
-            const startIdx = parseInt(this.ui.selectStageJump.value, 10) || 0;
-            this.startNewCampaign(startIdx);
-        });
-
-        this.ui.dialogBtn.addEventListener('click', () => this.advanceDialog());
-        this.ui.oldMapBtn.addEventListener('click', () => this.proceedFromOldMap());
-
-        this.ui.stageSelectHud.addEventListener('change', (e) => {
-            const idx = parseInt(e.target.value, 10);
-            e.target.blur();
-            if (!Number.isNaN(idx)) {
-                this.loadStage(idx, false);
-            }
-        });
-
-        this.ui.muteBtn.addEventListener('click', () => {
-            const muted = this.sound.toggleMute();
-            this.ui.muteBtn.textContent = muted ? '🔇 Muted' : '🔊 Sound';
-            this.ui.muteBtn.blur();
-        });
-
-        if (this.ui.voiceBtn) {
-            this.ui.voiceBtn.addEventListener('click', () => {
-                const on = this.voice.toggle();
-                this.ui.voiceBtn.textContent = on ? '🗣 Voice' : '🤫 Quiet';
-                this.ui.voiceBtn.blur();
-            });
-        }
-
-        this.ui.controlsBtn.addEventListener('click', () => {
-            this.ui.controlsModal.classList.toggle('hidden');
-            this.ui.controlsBtn.blur();
-        });
-        this.ui.controlsClose.addEventListener('click', () => {
-            this.ui.controlsModal.classList.add('hidden');
-        });
-        this.ui.heroMenuBtn.addEventListener('click', () => {
-            this.ui.heroMenuBtn.blur();
-            this.enterHeroSelect();
-        });
-
-        // Holdable Mouse HUD Block Button
-        this.mouseBlockHeld = false;
-        if (this.ui.blockBtn) {
-            this.ui.blockBtn.addEventListener('pointerdown', (e) => {
-                e.stopPropagation();
-                this.sound.ensureContext();
-                this.mouseBlockHeld = true;
-            });
-            const releaseBlock = () => {
-                this.mouseBlockHeld = false;
-            };
-            this.ui.blockBtn.addEventListener('pointerup', releaseBlock);
-            this.ui.blockBtn.addEventListener('pointerleave', releaseBlock);
-            window.addEventListener('pointerup', releaseBlock);
-        }
-
-        this.ui.endPrimaryBtn.addEventListener('click', () => {
-            if (this.mode === 'GAME_OVER') {
-                this.savedHp = MAX_ENERGY;
-                this.savedLives = 3;
-                this.usedLives++;
-                this.loadStage(this.stageIdx, false);
-            } else {
-                this.startNewCampaign(0);
-            }
-        });
-        this.ui.endHeroBtn.addEventListener('click', () => this.enterHeroSelect());
     }
 
-    async boot() {
-        try {
-            this.setLoading(0.05, 'Loading Mixamo motion-capture animations...');
-            await this.retargeter.preloadAll((pct, name) => {
-                this.setLoading(0.05 + pct * 0.65, `Retargeting mocap: ${name}`);
-            });
-
-            for (let i = 0; i < HEROES.length; i++) {
-                this.setLoading(0.70 + (i / HEROES.length) * 0.28, `Forging hero: ${HEROES[i].name}`);
-                await loadCachedModel(HEROES[i].model);
-            }
-
-            this.setLoading(1.0, 'Entering the Realm of Yuria...');
-            await this.buildHeroSelectScene();
-            this.ui.loading.classList.add('hidden');
-            this.enterHeroSelect();
-            this.loop();
-        } catch (err) {
-            console.error('Golden Axe boot failed:', err);
-            this.ui.loadingLabel.textContent = `Load error: ${err.message}`;
-        }
+    onResize() {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        this.camera.aspect = w / h;
+        this.camera.updateProjectionMatrix();
+        this.pipeline.setSize(w, h);
+        this.hud.resize(w, h);
+        if (this.paused) this.renderOnce();
     }
 
-    setLoading(ratio, text) {
-        this.ui.loadingBar.style.width = `${Math.round(ratio * 100)}%`;
-        this.ui.loadingLabel.textContent = text;
+    onQualityChanged(q, name) {
+        this.lightPool.setCount(LIGHTS_BY_QUALITY[name] || 2);
+        this.world.applyQuality(q);
+        this.refreshSettingsUi();
     }
 
-    // =========================================================================
-    // =========================================================================
-    // 3D ANCIENT HALL OF CHAMPIONS — HERO SELECT SHOWCASE
-    // =========================================================================
-    getHeroSelectXs() {
-        return [-3.75, -1.25, 1.25, 3.75];
+    renderOnce() {
+        this.lightPool.update(this.lightFocus);
+        this.pipeline.render(this.scene, this.camera, 0);
     }
 
-    async buildHeroSelectScene() {
-        this.selectGroup.clear();
-        this.selectFighters = [];
-        this.heroPickTargets = [];
-        this.selectHallFires = [];
-        this.selectHallMotes = [];
-        this.selectHallLights = [];
-
-        const xs = this.getHeroSelectXs();
-        const texLoader = new THREE.TextureLoader();
-
-        // 1. Razor-Sharp Un-Fogged HD Hand-Painted Ancient Hall of Champions Backdrop!
-        const hallTex = texLoader.load('assets/textures/bg_hero_hall_hd.png', (t) => {
-            t.needsUpdate = true;
-        });
-        hallTex.colorSpace = THREE.SRGBColorSpace;
-        hallTex.anisotropy = 16;
-        const hallWall = new THREE.Mesh(
-            new THREE.PlaneGeometry(25.5, 14.3),
-            new THREE.MeshBasicMaterial({ map: hallTex, fog: false })
-        );
-        hallWall.position.set(0, 4.45, -5.8);
-        this.selectGroup.add(hallWall);
-
-        // 2. Ancient Bump-Mapped Stone Temple Flagstone Floor + Crimson Royal Carpet Runner!
-        const floorTex = this.world.cloneManagedTex(this.world.cobbleTex);
-        floorTex.repeat.set(5.5, 3.4);
-        const floorBump = this.world.cloneManagedTex(this.world.cobbleBump);
-        floorBump.repeat.set(5.5, 3.4);
-        const floor = new THREE.Mesh(
-            new THREE.PlaneGeometry(24, 15),
-            new THREE.MeshStandardMaterial({
-                map: floorTex,
-                bumpMap: floorBump,
-                bumpScale: 0.14,
-                color: 0x6c6056,
-                roughness: 0.62,
-                metalness: 0.18,
-            })
-        );
-        floor.rotation.x = -Math.PI / 2;
-        floor.position.set(0, 0, 1.0);
-        floor.receiveShadow = true;
-        this.selectGroup.add(floor);
-
-        // Royal crimson-and-gold woven carpet beneath the 4 champion pedestals
-        const carpet = new THREE.Mesh(
-            new THREE.PlaneGeometry(11.6, 3.5),
-            new THREE.MeshStandardMaterial({ color: 0x6e0e18, roughness: 0.86, metalness: 0.12 })
-        );
-        carpet.rotation.x = -Math.PI / 2;
-        carpet.position.set(0, 0.012, 0.25);
-        carpet.receiveShadow = true;
-        this.selectGroup.add(carpet);
-
-        const goldTrimMat = new THREE.MeshStandardMaterial({ color: 0xf4c446, roughness: 0.24, metalness: 0.90 });
-        for (const tz of [-1.45, 1.95]) {
-            const trim = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 0.14), goldTrimMat);
-            trim.rotation.x = -Math.PI / 2;
-            trim.position.set(0, 0.016, tz);
-            this.selectGroup.add(trim);
-        }
-
-        // 3. Flanking Forged-Iron Ancient Hall Fire Braziers with Real Animated Volumetric Flames!
-        const ironMat = new THREE.MeshStandardMaterial({ color: 0x26242c, roughness: 0.36, metalness: 0.88 });
-        for (const bx of [-6.0, 6.0]) {
-            const base = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 1.25, 10), ironMat);
-            base.position.set(bx, 0.62, -1.6);
-            base.castShadow = true;
-            const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.28, 0.34, 12), ironMat);
-            bowl.position.set(bx, 1.38, -1.6);
-            bowl.castShadow = true;
-            this.selectGroup.add(base, bowl);
-
-            for (let f = 0; f < 6; f++) {
-                const fMat = new THREE.SpriteMaterial({
-                    map: this.world.fireTex,
-                    color: f % 2 === 0 ? 0xffe296 : 0xff7820,
-                    transparent: true,
-                    opacity: 0.9,
-                    blending: THREE.AdditiveBlending,
-                    depthWrite: false,
-                });
-                const sp = new THREE.Sprite(fMat);
-                const ox = bx + (Math.random() - 0.5) * 0.28;
-                const oz = -1.6 + (Math.random() - 0.5) * 0.24;
-                this.selectGroup.add(sp);
-                this.selectHallFires.push({
-                    sprite: sp,
-                    mat: fMat,
-                    ox,
-                    oy: 1.48,
-                    oz,
-                    age: Math.random(),
-                    speed: 1.2 + Math.random() * 0.6,
-                    phase: Math.random() * 6.28,
-                });
-            }
-            const bLight = new THREE.PointLight(0xff8424, 34, 16, 1.45);
-            bLight.position.set(bx, 2.35, -0.8);
-            this.selectGroup.add(bLight);
-            this.selectHallLights.push({ light: bLight, baseInt: 34, phase: bx });
-        }
-
-        // 4. Diagonal Volumetric Cathedral Sunbeams + Drifting Golden Hall Dust Motes
-        for (let b = 0; b < 3; b++) {
-            const beam = new THREE.Mesh(
-                new THREE.PlaneGeometry(3.8, 13.5),
-                new THREE.MeshBasicMaterial({
-                    map: this.world.godRayTex,
-                    color: 0xffefc4,
-                    transparent: true,
-                    opacity: 0.22,
-                    blending: THREE.AdditiveBlending,
-                    side: THREE.DoubleSide,
-                    depthWrite: false,
-                    fog: false,
-                })
-            );
-            beam.position.set(-2.5 + b * 2.8, 5.8, -3.5);
-            beam.rotation.z = -0.38;
-            this.selectGroup.add(beam);
-        }
-
-        const moteGeo = new THREE.OctahedronGeometry(0.042, 0);
-        const moteMat = new THREE.MeshBasicMaterial({
-            color: 0xffe8a0,
-            transparent: true,
-            opacity: 0.72,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-        });
-        for (let m = 0; m < 36; m++) {
-            const ms = new THREE.Mesh(moteGeo, moteMat);
-            const ox = (Math.random() - 0.5) * 14;
-            const oy = 0.4 + Math.random() * 5.2;
-            const oz = -3.8 + Math.random() * 6.5;
-            ms.position.set(ox, oy, oz);
-            this.selectGroup.add(ms);
-            this.selectHallMotes.push({ mesh: ms, ox, oy, phase: Math.random() * 6.28, spd: 0.35 + Math.random() * 0.55 });
-        }
-
-        // 5. Golden Active Champion Selection Ring & Overhead Hero Spotlight
-        this.selectRing = new THREE.Mesh(
-            new THREE.RingGeometry(0.86, 1.14, 36),
-            new THREE.MeshBasicMaterial({
-                color: 0xffb830,
-                transparent: true,
-                opacity: 0.94,
-                side: THREE.DoubleSide,
-                blending: THREE.AdditiveBlending,
-            })
-        );
-        this.selectRing.rotation.x = -Math.PI / 2;
-        this.selectRing.position.set(xs[0], 0.23, 0.55);
-        this.selectGroup.add(this.selectRing);
-
-        this.selectSpot = new THREE.SpotLight(0xffe4b0, 56, 22, Math.PI / 4.2, 0.45, 1.25);
-        this.selectSpot.position.set(xs[0], 6.8, 4.8);
-        this.selectSpot.castShadow = true;
-        this.selectGroup.add(this.selectSpot);
-        this.selectGroup.add(this.selectSpot.target);
-
-        this.ui.heroCards.innerHTML = '';
-
-        // 6. Sculpted Stone & Gold-Rimmed Champion Pedestals for all 4 Heroes!
-        const stonePedMat = new THREE.MeshStandardMaterial({ color: 0x4b433b, roughness: 0.72, metalness: 0.22 });
+    // =====================================================================
+    // Title / champion select
+    // =====================================================================
+    async buildTitleScene() {
         for (let i = 0; i < HEROES.length; i++) {
             const h = HEROES[i];
-            const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.10, 0.24, 24), stonePedMat);
-            ped.position.set(xs[i], 0.12, 0);
-            ped.receiveShadow = true;
-            ped.userData.heroIdx = i;
-            this.selectGroup.add(ped);
-            this.heroPickTargets.push(ped);
-
-            const pedRim = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.036, 10, 28), goldTrimMat);
-            pedRim.rotation.x = Math.PI / 2;
-            pedRim.position.set(xs[i], 0.23, 0);
-            this.selectGroup.add(pedRim);
-
-            const pickHitbox = new THREE.Mesh(
-                new THREE.CylinderGeometry(1.02, 1.02, 2.9, 12),
-                new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
-            );
-            pickHitbox.position.set(xs[i], 1.55, 0.2);
-            pickHitbox.userData.heroIdx = i;
-            this.selectGroup.add(pickHitbox);
-            this.heroPickTargets.push(pickHitbox);
-
-            const sceneRoot = await loadCachedModel(h.model);
-            const f = new Fighter3D(sceneRoot, this.retargeter, {
+            const root = await loadCachedModel(h.model);
+            const f = new Fighter3D(root, this.retargeter, {
                 name: h.name,
                 role: 'player',
+                model: h.model,
                 scale: h.scale,
-                hp: MAX_ENERGY,
+                hp: h.hp,
                 gearPreset: h.gearPreset,
-                tint: h.tint || null,
                 isArcherHero: Boolean(h.isArcherHero),
                 renderer: this.renderer,
             });
             const baseYaw = h.selectBaseYaw || 0;
-            f.setPosition(xs[i], 0.24, 0);
+            f.setPosition(HERO_XS[i], 0, 0);
             f.currentYaw = baseYaw;
             f.root.rotation.y = baseYaw;
             f.selectPose = h.selectPose || 'Idle';
             f.selectBaseYaw = baseYaw;
-            f.playAnim(f.selectPose, true, 1.0, 0.0);
+            f.playAnim(f.selectPose, true, 1.0, 0);
             f.mixer.update(i * 0.35);
-            if (!f.isArcherHero && f.heroSword && f.hipScabbardSword) {
-                f.setSwordSheathed(true);
-            }
+            if (f.bowRig) f.updateBowAlignment(true);
+            if (f.swordRig) f.updateSwordAlignment();
+            if (!f.isArcherHero && f.heroSword && f.hipScabbardSword) f.setSwordSheathed(true);
             this.selectGroup.add(f.root);
             this.selectFighters.push(f);
 
-            const maxTier = h.magicTiers[h.magicTiers.length - 1];
-            const card = document.createElement('button');
-            card.className = 'hero-card';
-            card.dataset.idx = String(i);
-            card.innerHTML = `
-                <div class="hero-card-name">${h.name}</div>
-                <div class="hero-card-sub">${h.subtitle}</div>
-                <div class="hero-card-stats">
-                    <span>${h.isArcherHero ? '🏹 RANGED' : '⚔ MELEE'}</span>
-                    <span>✦ ${h.maxPotions} PEND</span>
-                    <span>🔥 ${maxTier.damage} DMG</span>
-                </div>
-            `;
-            card.addEventListener('click', () => {
-                this.sound.ensureContext();
-                this.selectHero(i);
-            });
-            card.addEventListener('dblclick', () => {
-                this.sound.ensureContext();
-                this.selectHero(i);
-                const startIdx = parseInt(this.ui.selectStageJump.value, 10) || 0;
-                this.startNewCampaign(startIdx);
-            });
-            this.ui.heroCards.appendChild(card);
+            const pick = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.95, 0.95, 2.8, 10),
+                new THREE.MeshBasicMaterial({ visible: false })
+            );
+            pick.position.set(HERO_XS[i], 1.4, 0.2);
+            pick.userData.heroIdx = i;
+            this.selectGroup.add(pick);
+            this.heroPickTargets.push(pick);
         }
+
+        this.selectRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.86, 0.94, 64),
+            new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, fog: false, depthWrite: false })
+        );
+        this.selectRing.rotation.x = -Math.PI / 2;
+        this.selectRing.position.set(HERO_XS[this.heroIdx], 0.03, 0.65);
+        this.selectGroup.add(this.selectRing);
+
+        // Key light for whoever is selected; a virtual light, so it costs no shader rebuild.
+        this.selectLight = new VirtualLight(0xffe2b8, 110, 10, 1.6);
+        this.selectLight.priority = 6;
+        this.selectLight.position.set(HERO_XS[this.heroIdx], 3.1, 3.2);
+        this.selectGroup.add(this.selectLight);
+        // Soft wash so those who are not selected still read clearly.
+        const wash = new VirtualLight(0xffd2a6, 300, 26, 1.5);
+        wash.priority = 5;
+        wash.position.set(0, 5.2, 7.5);
+        this.selectGroup.add(wash);
+
+        this.heroTagPositions = HERO_XS.map((x) => v3(x, 2.45, 0));
     }
 
-    enterHeroSelect() {
-        this.mode = 'HERO_SELECT';
-        this.sound.stopBgm();
-        this.clearGameplayEntities();
+    async enterTitle() {
+        const token = ++this.loadSeq;
+        this.interlude.cancel();
+        this.finale.cancel();
+        this.mode = 'TITLE';
+        this.paused = false;
+        this.sound.startBgm('title');
+        this.sound.setAmbience('fire');
+        this.clearGameplay();
         this.world.clear();
-        this.vfx.clear();
-
-        this.scene.background = new THREE.Color(0x161218);
-        this.scene.fog = new THREE.FogExp2(0x18131a, 0.012);
-        this.world.sunLight.color.setHex(0xffe0b2);
-        this.world.sunLight.intensity = 2.35;
-        this.world.sunLight.position.set(4, 14, 12);
-        this.world.sunLight.target.position.set(0, 1.3, 0);
-        this.world.sunLight.target.updateMatrixWorld();
-
+        this.world.buildShowcase();
+        this.lightPool.prune();
         this.selectGroup.visible = true;
-        this.playGroup.visible = false;
-
-        this.camera.position.set(0, 2.85, 10.1);
-        this.camera.lookAt(0, 1.48, -0.4);
-
-        this.ui.heroSelect.classList.remove('hidden');
-        this.ui.hud.classList.add('hidden');
-        this.ui.dialogOverlay.classList.add('hidden');
-        this.ui.oldMapOverlay.classList.add('hidden');
-        this.ui.endOverlay.classList.add('hidden');
-        this.ui.bossBox.classList.add('hidden');
-        this.ui.goPrompt.classList.add('hidden');
-
-        this.selectHero(this.selectedHeroIdx, false);
+        this.heroLight.intensity = 0;
+        this.hud.hidePause();
+        this.hud.hideEnd();
+        this.hud.hideChapter();
+        this.hud.hideDialog();
+        this.hud.showHud(false);
+        this.hud.showTitle(true);
+        this.refreshContinue();
+        this.camera.position.set(0, 2.6, 9.6);
+        this.camera.lookAt(0, 1.4, -0.4);
+        this.camera.updateMatrixWorld();
+        this.lightFocus.set(0, 1.4, 0);
+        this.selectHero(this.heroIdx, false);
+        try {
+            await this.pipeline.warmUp(this.scene, this.camera);
+        } catch (err) {
+            console.warn('Shader warm-up skipped:', err);
+        }
+        if (token !== this.loadSeq) return;
+        this.canvas.style.cursor = 'default';
     }
 
     selectHero(idx, flourish = true) {
-        this.selectedHeroIdx = ((idx % HEROES.length) + HEROES.length) % HEROES.length;
-        this.sound.playUi(480 + this.selectedHeroIdx * 100);
-
-        const cards = this.ui.heroCards.querySelectorAll('.hero-card');
-        cards.forEach((c, i) => c.classList.toggle('selected', i === this.selectedHeroIdx));
-
-        const xs = this.getHeroSelectXs();
-        const hero = HEROES[this.selectedHeroIdx];
+        this.heroIdx = ((idx % HEROES.length) + HEROES.length) % HEROES.length;
+        this.settings.hero = this.heroIdx;
+        this.saveSettings();
+        const hero = this.hero;
+        this.hud.setSelectedHero(this.heroIdx);
+        this.refreshContinue();          // the Continue note names the hero who will fight
         this.selectRing.material.color.set(hero.accentColor);
+        if (flourish) {
+            this.sound.playUi(480 + this.heroIdx * 90);
+            this.voice.trigger(hero, 'select', { interrupt: true });   // the picked hero answers
+        }
 
         this.selectFighters.forEach((f, i) => {
-            const active = i === this.selectedHeroIdx;
-            f.pos.z = active ? 0.65 : -0.25;
-            f.root.position.set(xs[i], 0.24, f.pos.z);
-            const poseName = f.selectPose || 'Idle';
+            const active = i === this.heroIdx;
+            f.selectTargetZ = active ? 0.65 : 0;
+            const pose = f.selectPose || 'Idle';
+            const sheathe = (on) => {
+                if (!f.isArcherHero && f.heroSword && f.hipScabbardSword) f.setSwordSheathed(on);
+            };
             if (active && flourish) {
-                if (!f.isArcherHero && f.heroSword && f.hipScabbardSword) f.setSwordSheathed(false);
-                f.playAnim(f.isArcherHero ? 'BowShoot' : 'Attack1', false, 1.30, 0.08);
+                sheathe(false);
+                f.playAnim(f.isArcherHero ? 'BowShoot' : 'Attack1', false, 1.3, 0.08);
                 setTimeout(() => {
-                    if (this.mode === 'HERO_SELECT' && this.selectedHeroIdx === i) {
-                        if (!f.isArcherHero && f.heroSword && f.hipScabbardSword) f.setSwordSheathed(true);
-                        f.playAnim(poseName, true, 1.0, 0.16);
+                    if (this.mode === 'TITLE' && this.heroIdx === i) {
+                        sheathe(true);
+                        f.playAnim(pose, true, 1.0, 0.16);
                     }
                 }, 720);
             } else {
-                if (!f.isArcherHero && f.heroSword && f.hipScabbardSword) f.setSwordSheathed(true);
-                f.playAnim(poseName, true, 1.0, 0.14);
+                sheathe(true);
+                f.playAnim(pose, true, 1.0, 0.14);
             }
         });
     }
 
-    // =========================================================================
-    // CAMPAIGN & STAGE LIFECYCLE
-    // =========================================================================
-    startNewCampaign(startStageIdx = 0) {
-        const heroDef = HEROES[this.selectedHeroIdx];
-        this.score = 0;
-        this.kills = 0;
-        this.killsSinceHealthDrop = 0;
-        this.magicUsed = 0;
-        this.damageTaken = 0;
-        this.usedLives = 1;
-        this.comboCount = 0;
-        // Original Stage.java starts each hero with 1 magic potion & 3 lives × 80 HP
-        this.savedPotions = heroDef.startPotions;
-        this.savedLives = 3;
-        this.savedHp = MAX_ENERGY;
-        this.loadStage(startStageIdx, false);
+    setDifficulty(id) {
+        this.difficulty = DIFFICULTIES.find((d) => d.id === id) || DIFFICULTIES[1];
+        this.settings.difficulty = this.difficulty.id;
+        this.saveSettings();
+        this.hud.setDifficulty(this.difficulty.id);
+        this.sound.playUi(520);
     }
 
-    async loadStage(stageIndex, showOldMap = true) {
-        const myToken = ++this.loadSeq;
-        this.stageIdx = Math.max(0, Math.min(STAGES.length - 1, stageIndex));
-        const stageDef = STAGES[this.stageIdx];
+    updateTitle(dt) {
+        const t = performance.now() * 0.001;
+        const targetX = HERO_XS[this.heroIdx];
+        const k = Math.min(1, dt * 9);
+        this.selectRing.position.x += (targetX - this.selectRing.position.x) * k;
+        this.selectLight.position.x += (targetX - this.selectLight.position.x) * k;
+        // A hero may ask for a softer key light: bare skin takes it far more strongly than dark armour.
+        const keyLight = HEROES[this.heroIdx].selectLight ?? 1;
+        this.selectLightScale = (this.selectLightScale ?? keyLight) + (keyLight - (this.selectLightScale ?? keyLight)) * k;
+        this.selectLight.intensity = (110 + Math.sin(t * 2.1) * 8) * this.selectLightScale;
 
-        // Synchronously leave STAGE_CLEAR / OLD_MAP immediately so updateGameplay
-        // can NEVER re-trigger advanceToNextStage() while models are loading!
-        this.mode = 'STAGE_LOADING';
-        this.stageClearTimer = 0;
-        this.spawningWave = false;
-        this.spawningReinforcements = false;
-        this.mouseDown = false;
-        this.mouseBlockHeld = false;
+        this.selectFighters.forEach((f, i) => {
+            f.mixer.update(dt);
+            const active = i === this.heroIdx;
+            const yaw = (f.selectBaseYaw || 0) + (active ? Math.sin(t * 0.9) * 0.22 : 0);
+            f.root.rotation.y += (yaw - f.root.rotation.y) * Math.min(1, dt * 6);
+            f.pos.z += ((f.selectTargetZ || 0) - f.pos.z) * Math.min(1, dt * 7);
+            f.root.position.z = f.pos.z;
+            if (f.bowRig) f.updateBowAlignment(true);
+            if (f.swordRig) f.updateSwordAlignment();
+        });
+
+        // Slow breathing camera.
+        this.camera.position.set(Math.sin(t * 0.21) * 0.22, 2.6 + Math.sin(t * 0.17) * 0.05, 9.6);
+        this.camera.lookAt(0, 1.4, -0.4);
+        this.camera.updateMatrixWorld();
+        this.lightFocus.set(targetX, 1.4, 0.6);
+        this.world.update(dt, 0);
+        this.hud.placeHeroTags(this.camera, this.heroTagPositions);
+    }
+
+    openSettings() {
+        this.refreshSettingsUi();
+        this.paused = true;
+        this.hud.showPause('settings');
+    }
+
+    // =====================================================================
+    // Campaign & chapter flow
+    // =====================================================================
+    beginCampaign() {
+        if (this.mode !== 'TITLE') return;
+        this.sound.ensureContext();
+        this.sound.playUi(700);
+        this.resetCampaignStats();
+        this.loadStage(this.hud.chapterIndex, {});
+    }
+
+    clearGameplay() {
+        for (const e of this.enemies) this.playGroup.remove(e.root);
+        for (const d of this.wildDogs) this.playGroup.remove(d.root);
+        for (const b of this.skyBirds) this.playGroup.remove(b.root);
+        for (const car of this.caravans) car.dispose();
+        this.grapple.clear();
+        if (this.player) this.playGroup.remove(this.player.root);
+        if (this.runner) this.playGroup.remove(this.runner.root);
+        this.runner = null;
+        if (this.queuedFighter) this.playGroup.remove(this.queuedFighter.root);
+        for (const fh of this.fallenHeroes) this.playGroup.remove(fh.fighter.root);
+        this.queuedFighter = null;
+        this.queuedHeroIdx = null;
+        this.queueSeq++;
+        this.fallenHeroes = [];
+        this.quivers = new Map();   // hero id -> arrows left, for a champion who steps out and back in this chapter
+        this.hud.setQueuedHero(this.heroIdx, null, 0);
+        this.artStrikes = [];
+        this.artCooldown = 0;
+        this.player = null;
+        this.enemies = [];
+        this.wildDogs = [];
+        this.skyBirds = [];
+        this.caravans = [];
+        this.caravan = null;
+        this.bossEnemy = null;
+        this.bossFoes = [];
+        this.bossIntroDone = false;
+        this.spoils = null;
+        this.bossRituals = [];
+        this.voice.stopBoss();
+        this.bossMoves.clear();
+        this.cavalry.clear();
+        this.vfx.clear();
+        this.graveFx.clear();
+        this.director.reset();
+        this.hud.clearWorld();
+        this.hud.hideBoss();
+        this.hud.setCaravan(null);
+        this.hud.hideTally();
+        this.hud.setAdvance(false);
+        this.hud.setCombo(0);
+        this.hud.objective('');
         this.mouseMoveTarget = null;
         this.mouseAttackTarget = null;
-        this.mouseSprint = false;
-        this.canvas.style.cursor = 'default';
+        this.magicFreezeTimer = 0;
+        this.hitStopTimer = 0;
+        this.slowMoTimer = 0;
+        this.shakeTimer = 0;
+    }
 
-        this.ui.heroSelect.classList.add('hidden');
-        this.ui.endOverlay.classList.add('hidden');
-        this.ui.dialogOverlay.classList.add('hidden');
-        this.ui.oldMapOverlay.classList.add('hidden');
-        this.ui.hud.classList.remove('hidden');
-        this.ui.stageSelectHud.value = String(this.stageIdx);
+    async loadStage(stageIndex, { retry = false } = {}) {
+        const token = ++this.loadSeq;
+        this.interlude.cancel();
+        this.finale.cancel();
+        const stage = STAGES[stageIndex];
+        const hero = this.hero;
+        this.stageIdx = stageIndex;
+        this.mode = 'CHAPTER';
+        this.chapterIsReady = false;
+        this.paused = false;
 
-        if (showOldMap && stageDef.oldMapBefore) {
-            this.showOldMap(stageDef);
-            return;
-        }
+        this.hud.showTitle(false);
+        this.hud.showHud(false);
+        this.hud.hideEnd();
+        this.hud.hidePause();
+        this.hud.hideDialog();
+        // A retry starts the chapter clean but keeps what earlier chapters earned.
+        if (retry) for (const k of CHAPTER_START_STATS) this[k] = this.stageStart ? this.stageStart[k] : 0;
+        this.stageStart = {};
+        for (const k of CHAPTER_START_STATS) this.stageStart[k] = this[k];
+        this.hud.showChapter({ kicker: stage.subtitle, title: stage.title, text: stage.chapter, note: this.rescueBrief(stage) });
+        this.sound.stopBgm();
+        this.hud.setChapterSaved(this.writeSave());
 
         try {
+            // Let the chapter card paint before the heavy work starts.
+            await new Promise((r) => setTimeout(r, 60));
+            if (token !== this.loadSeq) return;
+
+            this.clearGameplay();
             this.selectGroup.visible = false;
-            this.playGroup.visible = true;
-            this.clearGameplayEntities();
-            this.vfx.clear();
+            this.world.clear();
+            this.world.buildForStage(stage);
+            this.lightPool.prune();
+            this.hud.setChapterProgress(0.2);
 
-            this.world.buildForStage(stageDef);
-            this.sound.startBgm(stageDef.bgm || 'wilderness');
+            // Everything this chapter can spawn, loaded up front so nothing hitches mid-fight.
+            const keys = new Set();
+            for (const w of stage.waves) {
+                w.enemies.forEach((k) => keys.add(k));
+                for (const batch of w.reinforcements || []) batch.forEach((k) => keys.add(k));
+                if (!w.caravan) continue;
+                keys.add(w.caravan.driver || 'raider');
+                for (const batch of w.caravan.pursuit || []) batch.forEach((k) => keys.add(k));
+            }
+            // ...and whoever a boss can call in.
+            for (const k of [...keys]) {
+                const { summons } = ENEMY_ARCHETYPES[k] || {};
+                if (summons) summons.men.forEach((m) => keys.add(m));
+            }
+            const urls = new Set([hero.model, RUNNER_MODEL]);
+            for (const k of keys) if (ENEMY_ARCHETYPES[k]) urls.add(ENEMY_ARCHETYPES[k].model);
+            const aboard = stageCaptives(stage);
+            const firstCaptive = stageIndex * 3;   // so that the faces in the wagons change from chapter to chapter
+            for (let i = 0; i < Math.min(aboard, CAPTIVE_MODELS.length); i++) urls.add(CAPTIVE_MODELS[(firstCaptive + i) % CAPTIVE_MODELS.length].model);
+            if (stage.gate) {
+                // The chapter ends at the great gate: every champion comes to break it, and all the people come out.
+                for (const h of HEROES) urls.add(h.model);
+                for (const c of CAPTIVE_MODELS) urls.add(c.model);
+            }
 
-            const heroDef = HEROES[this.selectedHeroIdx];
-            const heroModel = await loadCachedModel(heroDef.model);
-            if (myToken !== this.loadSeq) return;
+            const tasks = [...urls].map((u) => loadCachedModel(u));
+            if (stage.skyBirds > 0) tasks.push(preloadSkyBirdModel());
+            if (aboard > 0) tasks.push(preloadWarHorse());
+            const riders = [...keys].some((k) => ENEMY_ARCHETYPES[k] && ENEMY_ARCHETYPES[k].mounted);
+            if (riders) tasks.push(preloadCavalry());
+            if ([...keys].some((k) => ENEMY_ARCHETYPES[k] && ENEMY_ARCHETYPES[k].spawnsDogs)) tasks.push(preloadWildDogModels());
+            let done = 0;
+            await Promise.all(tasks.map((t) => Promise.resolve(t).then(() => {
+                done++;
+                if (token === this.loadSeq) this.hud.setChapterProgress(0.2 + (done / tasks.length) * 0.5);
+            })));
+            if (token !== this.loadSeq) return;
 
-            this.player = new Fighter3D(heroModel, this.retargeter, {
-                name: heroDef.name,
-                role: 'player',
-                scale: heroDef.scale,
-                hp: MAX_ENERGY,
-                damage: MELEE_DAMAGE,
-                potions: Math.min(heroDef.maxPotions, this.savedPotions ?? heroDef.startPotions),
-                maxPotions: heroDef.maxPotions,
-                speed: heroDef.speed,
-                runSpeed: heroDef.runSpeed,
-                gearPreset: heroDef.gearPreset,
-                tint: heroDef.tint || null,
-                isArcherHero: Boolean(heroDef.isArcherHero),
-                renderer: this.renderer,
-            });
-            this.player.hp = Math.max(ENERGY_PER_BAR * 2, Math.min(MAX_ENERGY, this.savedHp ?? MAX_ENERGY));
-            this.player.lives = Math.max(1, this.savedLives ?? 3);
-            this.player.setPosition(stageDef.isBonus ? -2.2 : -2.5, 0, stageDef.isBonus ? 0.6 : 0.2);
-            this.player.setFacingInstant(true);
-            this.playGroup.add(this.player.root);
+            // Player
+            const p = await this.buildHeroFighter(hero);
+            if (token !== this.loadSeq) return;
+            p.lives = this.maxRevives;
+            p.setPosition(-2.5, 0, 0.2);
+            p.setFacingInstant(true);
+            this.playGroup.add(p.root);
+            this.player = p;
+            this.prevPlayerState = 'IDLE';
 
-            this.stageMinX = stageDef.minX ?? ROAD_MIN_X;
-            this.stageMaxX = stageDef.maxX ?? ROAD_MAX_X;
+            this.stageMinX = stage.minX ?? -6;
+            this.stageMaxX = stage.maxX ?? 92;
             this.camX = 0;
             this.waveIdx = 0;
             this.waveActive = false;
-            this.pendingReinforcements = [];
+            this.spawningWave = false;
             this.spawningReinforcements = false;
-            this.leftAttacker = null;
-            this.rightAttacker = null;
-            this.waveLockX = stageDef.waves.length > 0 ? stageDef.waves[0].lockX : this.stageMaxX;
-            this.magicFreezeTimer = 0;
-            this.ui.bossBox.classList.add('hidden');
-            this.ui.goPrompt.classList.add('hidden');
-            this.ui.stageTitle.textContent = stageDef.title;
-            this.updatePlayerHud();
+            this.pendingReinforcements = [];
+            this.waveLockX = stage.waves.length ? stage.waves[0].lockX : this.stageMaxX;
+            this.stageTime = 0;
+            this.lastSafe = { x: p.pos.x, z: p.pos.z };
+            this.camLift = 0;
+            this.terrainHintShown = false;
 
-            // Preload every enemy & reinforcement model needed in this stage
-            this.showBanner(`LOADING ${stageDef.title}...`, 4.0);
-            const neededModels = new Set();
-            const collectSpec = (spec) => {
-                const key = typeof spec === 'string' ? spec : spec.key;
-                const arch = ENEMY_ARCHETYPES[key];
-                if (arch) neededModels.add(arch.model);
-            };
-            for (const w of stageDef.waves) {
-                w.enemies.forEach(collectSpec);
-                if (w.reinforcements) {
-                    for (const batch of w.reinforcements) batch.forEach(collectSpec);
+            // The slave wagons, with everyone who rides in them and walks beside them.
+            let captive = firstCaptive;
+            for (const w of stage.waves) {
+                if (!w.caravan) continue;
+                const car = new SlaveCaravan(this, w);
+                this.caravans.push(car);
+                await car.build(captive, () => token !== this.loadSeq);
+                if (token !== this.loadSeq) return;
+                captive += w.caravan.captives;
+            }
+            this.hud.setChapterProgress(0.8);
+
+            // The scavenger: built now, hidden until its moment.
+            const runnerModel = await loadCachedModel(RUNNER_MODEL);
+            if (token !== this.loadSeq) return;
+            this.runner = new LootRunner(new Fighter3D(runnerModel, this.retargeter, {
+                name: 'Scavenger', role: 'captive', model: RUNNER_MODEL, scale: 0.74, renderer: this.renderer,
+            }));
+            this.runner.root.visible = true;
+            this.playGroup.add(this.runner.root);
+            this.runnersLeft = stageIndex >= 3 ? 3 : 2;
+            this.runnerTimer = 9 + Math.random() * 6;
+
+            // Everyone the last scene needs is built now, behind the title card, not while it plays.
+            if (stage.gate && this.world.gate) {
+                await this.finale.prepare();
+                if (token !== this.loadSeq) return;
+                this.hud.setChapterProgress(0.9);
+            }
+
+            await this.bossMoves.stock(stage);
+            if (token !== this.loadSeq) return;
+
+            // Compile shaders and upload textures for every enemy type before the first frame.
+            const warm = new THREE.Group();
+            warm.position.set(6, 0, -1);
+            for (const k of keys) {
+                const arch = ENEMY_ARCHETYPES[k];
+                if (!arch) continue;
+                const m = await loadCachedModel(arch.model);
+                if (token !== this.loadSeq) return;
+                const f = new Fighter3D(m, this.retargeter, { ...arch, renderer: this.renderer });
+                warm.add(f.root);
+            }
+            warm.add(...this.bossMoves.warmUpRoots());
+            if (riders) warm.add(...await this.cavalry.warmUpRoots());
+            const finaleRoots = this.finale.warmUpRoots();
+            for (const r of finaleRoots) {
+                r.visible = true;
+                warm.add(r);
+            }
+            this.playGroup.add(warm);
+            this.updateCamera(0);
+            try {
+                await this.pipeline.warmUp(this.scene, this.camera);
+            } catch (err) {
+                console.warn('Shader warm-up skipped:', err);
+            }
+            warm.traverse((o) => {
+                const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+                for (const m of mats) {
+                    for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap']) {
+                        if (m[key]) this.renderer.initTexture(m[key]);
+                    }
                 }
-            }
-            if (stageDef.theme === 'village') {
-                for (const vUrl of [
-                    'assets/models/Timmy.glb',
-                    'assets/models/Aj.glb',
-                    'assets/models/Amy.glb',
-                    'assets/models/Sophie.glb',
-                    'assets/models/Claire.glb',
-                    'assets/models/Elizabeth.glb',
-                    'assets/models/Peasant_Girl.glb',
-                    'assets/models/Remy.glb',
-                    'assets/models/Alex.glb',
-                    'assets/models/Peasant_Man.glb',
-                ]) {
-                    neededModels.add(vUrl);
-                }
-            }
-            const loadTasks = [...neededModels].map((url) => loadCachedModel(url));
-            if (stageDef.skyBirds > 0) loadTasks.push(preloadSkyBirdModel());
-            loadTasks.push(preloadWildDogModels());
-            await Promise.all(loadTasks);
-            if (myToken !== this.loadSeq) return;
+            });
+            this.playGroup.remove(warm);
+            for (const r of finaleRoots) r.visible = false;
+            this.runner.root.visible = false;
+            if (token !== this.loadSeq) return;
 
-            if (stageDef.theme === 'village') {
-                await this.spawnVillageTownsfolk(myToken);
-                if (myToken !== this.loadSeq) return;
-            }
-
-            if (stageDef.introDialog && stageDef.introDialog.length > 0) {
-                this.showDialog(heroDef.name, stageDef.introDialog, async () => {
-                    if (myToken !== this.loadSeq) return;
-                    this.mode = 'PLAYING';
-                    this.showBanner(stageDef.title, 2.0);
-                    await this.triggerWaveIfReady(true);
-                });
-            } else {
-                this.mode = 'PLAYING';
-                this.showBanner(stageDef.title, 2.0);
-                this.voice.trigger(heroDef, 'start', { priority: true });
-                await this.triggerWaveIfReady(true);
-            }
+            this.hud.setHero(hero);
+            this.hud.setStage(stage.subtitle, stage.title);
+            this.hud.setRevives(p.lives, this.maxRevives);
+            this.syncQueueUi();
+            this.syncHud();
+            this.hud.setChapterProgress(1);
+            this.chapterIsReady = true;
+            this.hud.chapterReady();
         } catch (err) {
-            console.error('Failed to load stage:', stageDef.title, err);
-            this.showBanner(`STAGE LOAD ERROR: ${err.message}`, 5.0);
+            console.error('Chapter failed to load:', err);
+            if (token === this.loadSeq) this.hud.fatal(`This chapter could not be loaded.\n${err && err.message ? err.message : err}`);
         }
     }
 
-    showOldMap(stageDef) {
-        this.mode = 'OLD_MAP';
-        this.ui.oldMapTitle.textContent = `EXPEDITION CHAPTER ${Math.ceil(stageDef.num / 2)} — RESCUE OF ZIKLAG`;
-        this.ui.oldMapText.textContent = stageDef.oldMapBefore;
-
-        const landmarks = [
-            { name: 'Outskirts of Ziklag', stage: 1 },
-            { name: 'Raided Village', stage: 2 },
-            { name: 'Cursed Graveyard', stage: 4 },
-            { name: 'Sea Crossing', stage: 5 },
-            { name: 'Raider Fortress', stage: 7 },
-            { name: 'Sky Ridge', stage: 9 },
-            { name: "Warlord's Citadel", stage: 10 },
-        ];
-        this.ui.oldMapTrail.innerHTML = landmarks
-            .map((lm) => {
-                const cls = stageDef.num > lm.stage ? 'done' : stageDef.num === lm.stage ? 'current' : '';
-                return `<span class="map-node ${cls}">${lm.name}</span>`;
-            })
-            .join('<span class="map-arrow">➜</span>');
-
-        this.ui.oldMapOverlay.classList.remove('hidden');
-        this.ui.oldMapBtn.blur();
+    /** Revives a chapter starts with: the difficulty's, and one more or fewer for how the last chapter's rescues went. */
+    get maxRevives() {
+        return Math.max(0, this.difficulty.revives + this.rescueBoon);
     }
 
-    proceedFromOldMap() {
-        if (this.mode !== 'OLD_MAP') return;
-        this.mode = 'STAGE_LOADING'; // Immediately guard against double Enter + button click!
-        this.sound.playUi(620);
-        this.ui.oldMapBtn.blur();
-        this.ui.oldMapOverlay.classList.add('hidden');
-        this.loadStage(this.stageIdx, false);
+    /** What the chapter card says about the people on this road, and what the last one's rescues earned. */
+    rescueBrief(stage) {
+        const all = stageCaptives(stage);
+        const lines = [];
+        if (all) {
+            const wagons = stage.waves.filter((w) => w.caravan).length;
+            const where = stage.env === 'palace' ? 'in the palace' : 'on this road';
+            lines.push(`${['No', 'One', 'Two', 'Three', 'Four'][wagons] || wagons} slave wagon${wagons === 1 ? '' : 's'} ${where}, ${all} people inside. Free at least ${stageNeed(stage)}.`);
+        }
+        if (this.rescueBoon > 0) lines.push('Nobody was lost in the last chapter: one extra revive.');
+        else if (this.rescueBoon < 0) lines.push('Too few were freed in the last chapter: one revive fewer.');
+        return lines;
     }
 
-    showDialog(speaker, lines, onDone) {
-        this.mode = 'DIALOG';
-        this.dialogQueue = [...lines];
-        this.dialogAfter = onDone;
-        this.ui.dialogSpeaker.textContent = speaker;
-        this.ui.dialogText.textContent = this.dialogQueue.shift();
-        this.ui.dialogOverlay.classList.remove('hidden');
+    continueFromChapter() {
+        if (this.mode !== 'CHAPTER' || !this.chapterIsReady) return;
+        const stage = STAGES[this.stageIdx];
+        this.sound.ensureContext();
+        this.sound.playUi(640);
+        this.hud.hideChapter();
+        this.hud.showHud(true);
+        this.clock.getDelta();
+        if (stage.intro && stage.intro.length) {
+            this.mode = 'DIALOG';
+            this.dialogLines = stage.intro;
+            this.dialogIdx = 0;
+            this.hud.showDialog(this.hero.name, this.dialogLines[0]);
+        } else {
+            this.startFighting();
+        }
     }
 
     advanceDialog() {
         if (this.mode !== 'DIALOG') return;
         this.sound.playUi(560);
-        if (this.dialogQueue.length > 0) {
-            this.ui.dialogText.textContent = this.dialogQueue.shift();
+        this.dialogIdx++;
+        if (this.dialogIdx >= this.dialogLines.length) {
+            this.hud.hideDialog();
+            this.startFighting();
         } else {
-            this.ui.dialogOverlay.classList.add('hidden');
-            const cb = this.dialogAfter;
-            this.dialogAfter = null;
-            if (cb) cb();
+            this.hud.showDialog(this.hero.name, this.dialogLines[this.dialogIdx]);
         }
     }
 
-    clearGameplayEntities() {
-        while (this.playGroup.children.length > 0) {
-            this.playGroup.remove(this.playGroup.children[0]);
+    startFighting() {
+        const stage = STAGES[this.stageIdx];
+        this.mode = 'PLAYING';
+        this.sound.startBgm(stage.bgm || 'wilderness');
+        this.sound.setAmbience(AMBIENCE_BY_ENV[stage.env] || 'wind');
+        this.hud.banner(stage.title, { kicker: stage.subtitle, dur: 2.6 });
+        this.voice.trigger(this.hero, 'start', { priority: true });
+        if (stage.terrain?.vaults) {
+            this.hud.objective(`Jump at the red cloth to vault. Free at least ${stageNeed(stage)} captives in the halls.`, 8);
+        } else if (this.caravans.length) {
+            const need = stageNeed(stage);
+            setTimeout(() => {
+                if (this.mode === 'PLAYING' && this.waveIdx === 0) this.hud.objective(`Free at least ${need} of the ${stageCaptives(stage)} people on this road`, 6);
+            }, 2800);
         }
-        this.player = null;
-        this.enemies = [];
-        this.skyBirds = [];
-        this.wildDogs = [];
-        this.villagers = [];
-        this.villagerRoster = [];
-        this.villagerNextIdx = 0;
-        this.villagerSpawnTimer = 0;
-        this.leftAttacker = null;
-        this.rightAttacker = null;
-        this.heroSpeechTimer = 0;
-        if (this.ui.speechBubble) this.ui.speechBubble.classList.add('hidden');
-        this.ui.worldBars.innerHTML = '';
-        this.ui.damageLayer.innerHTML = '';
-        this.hpBarEls.clear();
+        this.triggerWaveIfReady();
     }
 
-    // =========================================================================
-    // WAVE & REINFORCEMENT SPAWNING (Faithful to stage_1..9.inf)
-    // =========================================================================
-    async spawnEnemyBatch(specs) {
-        const myToken = this.loadSeq;
-        for (let i = 0; i < specs.length; i++) {
-            const spec = specs[i];
-            const key = typeof spec === 'string' ? spec : spec.key;
-            const customItems = typeof spec === 'object' ? spec.items : undefined;
-            const arch = ENEMY_ARCHETYPES[key];
+    // =====================================================================
+    // Waves & spawning
+    // =====================================================================
+    arena() {
+        const min = Math.max(this.stageMinX, this.camX - 8.2);
+        const max = this.waveActive ? Math.min(this.stageMaxX, this.waveLockX + 7.6) : this.stageMaxX;
+        return { min, max };
+    }
+
+    /**
+     * Where the hero and the fight are held. On broken ground a fight stays on the level
+     * stretch around its lock point: nobody is fought on a ledge or knocked into a ravine.
+     */
+    fightArena() {
+        const a = this.arena();
+        const terrain = this.world.terrain;
+        if (!terrain || !this.waveActive) return a;
+        const zone = terrain.flatZone(this.waveLockX);
+        if (!zone) return a;
+        const min = Math.max(a.min, zone.x0 + 0.7);
+        const max = Math.min(a.max, zone.x1 - 0.7);
+        return min < max ? { min, max } : a;
+    }
+
+    /** Build one enemy at a spot on the road, with the difficulty's numbers. The caller puts it on the field. */
+    async createEnemy(key, x, z, side) {
+        const arch = ENEMY_ARCHETYPES[key];
+        const diff = this.difficulty;
+        const model = await loadCachedModel(arch.model);
+        const enemy = new Fighter3D(model, this.retargeter, {
+            ...arch,
+            hp: Math.round(arch.hp * diff.enemyHp),
+            damage: arch.damage * diff.enemyDamage,
+            flankSide: side,
+            renderer: this.renderer,
+        });
+        enemy.barHeight = 1.78 * (arch.scale || 1.24);
+        const terrain = this.world.terrain;
+        if (terrain) {
+            // Never put anyone down over a ravine; start on whatever rock is there.
+            x = terrain.safeX(x, side);
+            enemy.terrain = terrain;
+        }
+        enemy.setPosition(x, terrain ? terrain.surface(x, z) : 0, z);
+        enemy.setFacingInstant(x < this.player.pos.x);
+        enemy.attackTempo = diff.attackSpeed || 1;
+        enemy.riseSpeed = diff.riseSpeed || 1;
+        return enemy;
+    }
+
+    /** Someone who came with a slave wagon joins the fight where he stands. */
+    enlistEnemy(e) {
+        this.enemies.push(e);
+        this.director.onEnemySpawn(e);
+        e.brain.state = 'CIRCLE';
+    }
+
+    /** More of the Horde come after the hero for as long as a wagon is on the road (see SlaveCaravan.roll). */
+    sendPursuit(batch) {
+        this.spawningReinforcements = true;
+        this.hud.banner('More of them', { style: 'small', dur: 1.1 });
+        this.spawnEnemyBatch(batch).then(() => { this.spawningReinforcements = false; });
+    }
+
+    /** How many are still on the field to fight, hounds included. */
+    livingFoes() {
+        return this.enemies.filter((e) => e.isAlive()).length + this.wildDogs.filter((d) => d.alive).length;
+    }
+
+    async spawnEnemyBatch(keys) {
+        const token = this.loadSeq;
+        let right = 0;
+        let left = 0;
+        let risen = 0;
+        for (let i = 0; i < keys.length; i++) {
+            const arch = ENEMY_ARCHETYPES[keys[i]];
             if (!arch) continue;
 
-            const model = await loadCachedModel(arch.model);
-            if (myToken !== this.loadSeq) return;
-            // First enemy approaches from right, alternating sides on larger squads
-            const side = i % 2 === 0 ? 1 : -1;
-            const stageDef = STAGES[this.stageIdx];
-            const spawnX = stageDef && stageDef.isBonus
-                ? side * (6.2 + Math.floor(i / 2) * 1.4)
-                : side > 0
-                    ? Math.min(this.stageMaxX - 1, this.waveLockX + 6.8 + Math.floor(i / 2) * 1.6)
-                    : Math.max(this.stageMinX + 1.5, this.waveLockX - 8.4 - Math.floor(i / 2) * 1.5);
-            const spawnZ = ((i % 3) - 1) * 1.45;
+            // Enter from off screen, alternating sides; early in a stage there is no room behind the player.
+            let side = i % 2 === 0 ? 1 : -1;
+            const leftX = this.camX - 10.6 - left * 1.5;
+            if (side < 0 && leftX < this.stageMinX - 2.5) side = 1;
+            let spawnX;
+            let spawnZ = ((i % 3) - 1) * 1.45;
+            let riseDelay = -1;
+            if (arch.rises) {
+                // The barrow dead do not walk in: they come up inside the arena, in a loose ring
+                // around the hero, one after another.
+                const { min, max } = this.fightArena();
+                const px = this.player.pos.x;
+                const ringSide = risen % 2 === 0 ? 1 : -1;
+                const reach = 3.0 + Math.floor(risen / 2) * 1.5 + Math.random() * 0.8;
+                spawnX = clamp(px + ringSide * reach, min + 1.3, max - 1.3);
+                if (Math.abs(spawnX - px) < 2.2) spawnX = clamp(px - ringSide * reach, min + 1.3, max - 1.3);
+                spawnZ = clamp((((risen * 2 + 1) % 5) - 2) * 1.15 + (Math.random() - 0.5) * 0.5, ROAD_MIN_Z + 0.5, ROAD_MAX_Z - 0.5);
+                if (this.caravan && this.caravan.blocks(spawnX, spawnZ)) spawnZ = 0.2 + Math.random() * 1.8;   // not up through a wagon
+                side = spawnX >= px ? 1 : -1;
+                riseDelay = 0.55 + risen * 0.4;
+                risen++;
+            } else if (side > 0) {
+                spawnX = Math.max(this.camX + 10.6, this.waveLockX + 9.0) + right * 1.6;
+                right++;
+            } else {
+                spawnX = leftX;
+                left++;
+            }
 
-            const enemy = new Fighter3D(model, this.retargeter, {
-                ...arch,
-                itemCount: customItems ?? arch.itemCount,
-                flankSide: side,
-                renderer: this.renderer,
-            });
-            enemy.setPosition(spawnX, 0, spawnZ);
-            enemy.setFacingInstant(spawnX < (this.player ? this.player.pos.x : this.waveLockX));
+            const enemy = await this.createEnemy(keys[i], spawnX, spawnZ, side);
+            if (token !== this.loadSeq) return;
+            spawnX = enemy.pos.x;
             this.playGroup.add(enemy.root);
             this.enemies.push(enemy);
-            this.createEnemyHpBar(enemy);
+            this.director.onEnemySpawn(enemy);
+            if (arch.mounted) {
+                await this.cavalry.mount(enemy);
+                if (token !== this.loadSeq) return;
+            }
+            if (riseDelay >= 0) {
+                enemy.beginRise(riseDelay);
+                // A cold glow on the ground marks where each one is about to break through.
+                this.vfx.spawnGroundTell(v3(spawnX, 0, spawnZ), 0.85, riseDelay + 0.4, 0x7affc0);
+            }
 
-            // Houndmasters arrive accompanied by a pack of ferocious Wild Dogs / Hellhounds!
+            if (enemy.isBoss || (enemy.role === 'mini_boss' && !this.bossEnemy && this.currentWave() && this.currentWave().boss)) {
+                enemy.voiceId = arch.voice || null;
+                enemy.toneHex = arch.bossMagic ? arch.bossMagic.colorHex : (arch.auraColor || 0xff8a3c);
+                enemy.reviveHealth = arch.reviveHealth || 0.35;
+                enemy.revivesLeft = arch.revives ?? (enemy.isBoss ? 1 : 0);
+                if (enemy.revivesLeft > 0) enemy.deathWard = (e) => this.beginBossRevive(e);
+                if (!this.bossEnemy || (enemy.isBoss && !this.bossEnemy.isBoss)) {
+                    this.bossEnemy = enemy;
+                    this.bossFoes = [enemy];
+                    const tone = arch.bossMagic ? arch.bossMagic.colorHex : arch.auraColor;
+                    this.hud.showBoss(enemy.name, enemy.epithet, tone ? `#${tone.toString(16).padStart(6, '0')}` : '');
+                    this.voice.preloadBoss(enemy.voiceId);
+                    this.bossIntroDone = false;
+                    this.bossTalkTimer = 1.0;
+                    this.bossGloatTimer = 0;
+                    this.bossPhaseShown = 1;
+                } else if (enemy.isBoss) {
+                    this.bossFoes.push(enemy);
+                }
+            }
             if (enemy.spawnsDogs > 0 && !enemy.dogsSpawned) {
                 enemy.dogsSpawned = true;
                 this.spawnWildDogs(spawnX, spawnZ, enemy.spawnsDogs, enemy.dogVariant);
@@ -971,229 +1095,786 @@ class GoldenAxeWebGame {
         }
     }
 
-    spawnWildDogs(originX, originZ, count = 2, variant = 'dire') {
-        const isHell = variant === 'hellhound';
+    currentWave() {
+        const stage = STAGES[this.stageIdx];
+        return stage ? stage.waves[this.waveIdx] : null;
+    }
+
+    spawnWildDogs(originX, originZ, count, variant) {
         this.sound.playDogBark();
-        this.showBanner(isHell ? '🔥 HELLHOUNDS UNLEASHED!' : '🐺 WILD WAR DOGS ATTACK!', 1.5);
+        this.hud.banner(variant === 'hellhound' ? 'Hounds of the pit' : 'War hounds', { style: 'small danger', dur: 1.5 });
         for (let d = 0; d < count; d++) {
             const dx = originX + (d % 2 === 0 ? -1.4 : 1.4);
-            const dz = Math.max(ROAD_MIN_Z + 0.4, Math.min(ROAD_MAX_Z - 0.4, originZ + (d === 0 ? -0.9 : 0.9)));
+            const dz = clamp(originZ + (d === 0 ? -0.9 : 0.9), ROAD_MIN_Z + 0.4, ROAD_MAX_Z - 0.4);
             const dog = new WildDog3D(dx, dz, variant);
+            dog.barHeight = 1.25;
             this.playGroup.add(dog.root);
             this.wildDogs.push(dog);
-            this.createEnemyHpBar(dog);
         }
     }
 
-    async triggerWaveIfReady(forceFirst = false) {
-        const stageDef = STAGES[this.stageIdx];
-        if (!stageDef || this.waveActive || this.spawningWave || this.waveIdx >= stageDef.waves.length) return;
-        const wave = stageDef.waves[this.waveIdx];
-        const startImmediate = forceFirst && wave.lockX <= 8;
-        if (!startImmediate && this.player.pos.x < wave.lockX - 6.0) {
-            this.ui.goPrompt.classList.remove('hidden');
+    async triggerWaveIfReady() {
+        const stage = STAGES[this.stageIdx];
+        if (!stage || this.waveActive || this.spawningWave || this.waveIdx >= stage.waves.length) return;
+        const wave = stage.waves[this.waveIdx];
+        const car = wave.caravan ? this.caravans.find((c) => c.wave === wave) : null;
+        // A wagon's guards see the hero coming a little sooner, and sooner still if they are shot at.
+        if (this.player.pos.x < wave.lockX - (car ? 7.0 : 6.0) && !(car && car.provoked)) {
+            this.hud.setAdvance(true);
             return;
         }
 
-        const myToken = this.loadSeq;
+        const token = this.loadSeq;
         this.waveActive = true;
         this.spawningWave = true;
         this.waveLockX = wave.lockX;
-        this.pendingReinforcements = wave.reinforcements ? wave.reinforcements.map((b) => [...b]) : [];
+        this.pendingReinforcements = (wave.reinforcements || []).map((b) => [...b]);
         this.spawningReinforcements = false;
-        this.ui.goPrompt.classList.add('hidden');
+        this.hud.setAdvance(false);
 
-        if (wave.bossMood) {
-            this.world.setBossSunset(true);
+        if (wave.boss) {
+            this.world.setBossMood(true);
             this.sound.startBgm('boss');
-            this.showBanner(wave.bossBanner || 'BOSS BATTLE!', 2.6);
-            this.voice.trigger(HEROES[this.selectedHeroIdx], 'boss', { priority: true });
+            this.hud.banner(wave.banner || 'A champion of the Horde', { kicker: 'Stands in your way', dur: 2.8, style: 'danger' });
+            // The boss speaks first, as it walks in; the hero answers (see updateBossTalk).
+        } else if (wave.notice) {
+            this.hud.banner(wave.notice, { style: 'small danger', dur: 2.0 });
+        }
+        if (car) {
+            // Its guards were built with the chapter and are standing around it.
+            this.caravan = car;
+            car.start();
+            this.hud.banner('Slave wagon', { kicker: `${car.count} people inside`, style: 'road danger', dur: 1.8 });
+            this.hintOnce('wagon', 'Break the lock on the door before the wagon gets away', 6);
         }
 
-        // Spawn aerial Sky Firebirds in advanced stages (5, 7, 9) on combat waves!
-        const maxBirds = stageDef.skyBirds || 0;
-        const isThiefOnlyWave = wave.enemies.every((sp) => typeof sp === 'object' && sp.key.startsWith('thief_'));
-        if (maxBirds > 0 && !isThiefOnlyWave && this.skyBirds.length < maxBirds && (this.waveIdx % 2 === 0 || wave.bossMood)) {
-            const toSpawn = Math.min(maxBirds - this.skyBirds.length, wave.bossMood ? maxBirds : 1);
-            for (let b = 0; b < toSpawn; b++) {
-                const bx = this.waveLockX + (b === 0 ? 5.5 : -5.5);
-                const bz = b === 0 ? -0.8 : 0.9;
-                const bird = new SkyFirebird(bx, bz);
+        const maxBirds = stage.skyBirds || 0;
+        if (maxBirds > 0 && this.skyBirds.length < maxBirds && (this.waveIdx % 2 === 0 || wave.boss)) {
+            const n = Math.min(maxBirds - this.skyBirds.length, wave.boss ? maxBirds : 1);
+            for (let b = 0; b < n; b++) {
+                const bird = new SkyFirebird(this.waveLockX + (b === 0 ? 5.5 : -5.5), b === 0 ? -0.8 : 0.9);
+                bird.barHeight = 0.9;
                 this.playGroup.add(bird.root);
                 this.skyBirds.push(bird);
-                this.createEnemyHpBar(bird);
             }
             this.sound.playBirdScreech();
         }
 
         try {
-            await this.spawnEnemyBatch(wave.enemies);
+            if (!car) await this.spawnEnemyBatch(wave.enemies);
         } finally {
-            if (myToken === this.loadSeq) {
-                this.spawningWave = false;
+            if (token === this.loadSeq) this.spawningWave = false;
+        }
+    }
+
+    updateWaves() {
+        const stage = STAGES[this.stageIdx];
+        const car = this.caravan;
+        if (car && car.rolling) {
+            // The fight goes along the road with the wagon, and is not over while the wagon is still on it.
+            this.waveLockX = Math.max(this.waveLockX, car.x + 1.0);
+            return;
+        }
+        const dogs = this.wildDogs.filter((d) => d.alive).length;
+        const livingNonBoss = this.enemies.filter((e) => !e.isBoss && e.isAlive()).length + dogs;
+        const livingAll = this.enemies.filter((e) => e.isAlive()).length + dogs;
+
+        if (this.waveActive && !this.spawningWave && this.pendingReinforcements.length > 0 && livingNonBoss === 0 && !this.spawningReinforcements && !this.bossMoves.routed) {
+            this.spawningReinforcements = true;
+            const batch = this.pendingReinforcements.shift();
+            this.hud.banner('Reinforcements', { style: 'small', dur: 1.3 });
+            this.spawnEnemyBatch(batch).then(() => { this.spawningReinforcements = false; });
+        }
+
+        // With the last boss down the chapter is won: his men are running, and nobody has to hunt them.
+        const { routed } = this.bossMoves;
+        const cleared = livingAll === 0 && this.pendingReinforcements.length === 0 && !this.spawningReinforcements && !this.bossMoves.mustering;
+        if (this.waveActive && !this.spawningWave && (routed || cleared)) {
+            this.waveActive = false;
+            this.waveIdx++;
+            this.bossEnemy = null;
+            this.bossFoes = [];
+            this.caravan = null;
+            this.hud.hideBoss();
+            if (this.waveIdx >= stage.waves.length) {
+                this.beginSpoils();
+            } else {
+                this.waveLockX = stage.waves[this.waveIdx].lockX;
+                this.hud.setAdvance(true);
+                this.sound.playUi(760);
+            }
+        } else if (!this.waveActive && this.waveIdx < stage.waves.length) {
+            this.triggerWaveIfReady();
+        }
+    }
+
+    // ---- The slave wagons: what is won and lost with them (the wagon itself is caravan.js) ----
+
+    /** Say something once in a session. */
+    hintOnce(key, text, dur) {
+        if (this.hintsSeen[key]) return;
+        this.hintsSeen[key] = true;
+        this.hud.objective(text, dur);
+    }
+
+    /** How this chapter's people stand: in all, enough, freed and carried off so far. */
+    rescueTally() {
+        const stage = STAGES[this.stageIdx];
+        const from = this.stageStart || { captivesFreed: 0, captivesLost: 0 };
+        return {
+            all: stageCaptives(stage),
+            need: stageNeed(stage),
+            freed: this.captivesFreed - from.captivesFreed,
+            lost: this.captivesLost - from.captivesLost,
+        };
+    }
+
+    /** The lock is broken. Everyone inside goes free, and the hero is the better for it. */
+    onWagonOpened(car) {
+        const p = this.player;
+        const left = Math.max(0, Math.round(car.clock));
+        this.rescueStreak++;
+        const times = Math.min(2, 1 + (this.rescueStreak - 1) * 0.25);
+        const won = Math.round(RESCUE_SCORE * car.count * times) + left * 25;
+        this.captivesFreed += car.count;
+        this.score += won;
+        // Every wagon opened makes the hero a little hardier for the rest of the campaign.
+        this.bonusMaxHp += 5;
+        p.maxHp += 5;
+        const next = this.queuedFighter;
+        if (next) next.hp = next.maxHp += 5;
+        const heal = Math.round(p.maxHp * 0.25);
+        p.hp = Math.min(p.maxHp, p.hp + heal);
+        this.addValor(40);
+        this.sound.playPickup();
+        this.pipeline.addFlash(0.22);
+        const kicker = this.rescueStreak > 1 ? `${this.rescueStreak} wagons in a row  ·  score ×${times}` : `${left} seconds to spare`;
+        this.hud.banner(`${car.count} set free`, { kicker, style: 'road', dur: 2.4 });
+        this.pop(v3(car.x + 1, 0, car.z + 1), `+${won.toLocaleString('en-US')}`, 'valor', 1.7);
+        this.pop(p.pos, `+${heal}  ·  max health +5`, 'heal', 2.3);
+        this.tellProgress();
+    }
+
+    /** It got away. Whoever was in it is gone. */
+    onWagonEscaped(car) {
+        this.captivesLost += car.count;
+        this.rescueStreak = 0;
+        this.sound.playUi(150);
+        this.hud.banner('Carried off', { kicker: `${car.count} people lost`, style: 'road danger', dur: 2.4 });
+        this.tellProgress();
+    }
+
+    /** After each wagon: whether enough are free, or still can be. */
+    tellProgress() {
+        const { all, need, freed, lost } = this.rescueTally();
+        if (freed >= all) this.hud.objective('Everyone in the wagons is free', 4);
+        else if (freed >= need) this.hud.objective(`${freed} of ${all} free. That is enough${freed + lost < all ? ', but there is another wagon ahead' : ''}.`, 4.5);
+        else if (all - lost < need) this.hud.objective(`${lost} lost. Freeing ${need} is no longer possible.`, 4.5);
+        else if (lost) this.hud.objective(`${lost} lost. The next wagon must not get away.`, 4.5);
+        else this.hud.objective(`${freed} of ${all} free. At least ${need} are needed.`, 4.5);
+    }
+
+    /** One of them is coming to take hold of the hero. */
+    onSeizeTell(e) {
+        this.pop(e.pos, 'Grab!', 'grab', e.barHeight + 0.2);
+        this.sound.at(this.panAt(e.pos.x)).playUi(240);
+    }
+
+    onHeroSeized() {
+        this.mouseAttackTarget = null;
+        this.mouseMoveTarget = null;
+        this.comboCount = 0;
+        this.sound.playSeize();
+        this.addCameraShake(0.16, 0.12);
+        this.voice.trigger(this.hero, 'hurt', {});
+        this.hintOnce('seized', 'A guard has hold of you. Press A quickly to break free.', 4);
+    }
+
+    onHeroBrokeFree() {
+        const p = this.player;
+        this.score += 150;
+        this.addValor(8);
+        this.pop(p.pos, 'Broke free', 'valor', 2.6);
+        this.vfx.spawnShockwave(p.pos, 2.8, 0xffe2a0, 0.4);
+        this.hitStopTimer = 0.06;
+    }
+
+    onDriverUnseated(car, driver) {
+        this.score += 300;
+        this.addCombo();
+        this.addValor(10);
+        this.hitStopTimer = 0.06;
+        this.addCameraShake(0.2, 0.16);
+        this.pop(v3(driver.pos.x, 0, driver.pos.z + 0.6), 'Driver down', 'note', 3.1);
+    }
+
+    onCaptiveOut(car, pos) {
+        this.pop(v3(pos.x, 0, pos.z + 0.8), '+1 free', 'note', 2.9);
+        this.sound.at(this.panAt(pos.x)).playUi(880);
+    }
+
+    /**
+     * A chapter is over. Everyone freed, and the next one is begun with a revive to spare;
+     * too few, and with one fewer.
+     */
+    settleRescues() {
+        const { all, need, freed } = this.rescueTally();
+        this.rescueBoon = 0;
+        if (!all) return;
+        const more = this.stageIdx + 1 < STAGES.length;
+        this.rescueBoon = freed >= all ? 1 : freed < need ? -1 : 0;
+        let text = 'Enough came home.';
+        if (freed >= all) text = more ? 'Nobody was lost. One extra revive in the next chapter.' : 'Nobody was lost.';
+        else if (freed < need) text = more ? `${need} were needed. One revive fewer in the next chapter.` : `${need} were needed.`;
+        this.hud.showTally({ freed, all, need, text, grade: this.rescueBoon });
+    }
+
+    /**
+     * The boss is down and the chapter is won. The hero has SPOILS_TIME to pick up what he likes of the rewards;
+     * then the victory cheer plays and the chapter closes, whatever is still lying there.
+     */
+    beginSpoils() {
+        this.spoils = { t: 0, shown: -1, takenAt: 0 };
+        if (this.world.standard) this.hud.objective('Take the blue banner at the foot of the throne', 0);
+        this.hud.setAdvance(false);
+        this.world.setBossMood(false);
+        this.vfx.dispelBossMagic();
+        // The Horde's fire-birds drop out of the sky with their master.
+        for (const b of this.skyBirds) if (b.alive) b.takeHit(9999);
+    }
+
+    updateSpoils(dt) {
+        const s = this.spoils;
+        if (!s) return;
+        const p = this.player;
+        s.t += dt;
+        const left = this.vfx.pickups.length;
+        const steady = p.isAlive() && p.airY < 0.05 && !['KNOCKDOWN', 'GET_UP', 'HIT'].includes(p.state);
+        const standard = this.world.standard;
+        if (standard && standard.visible) {
+            // The banner is what the chapter was fought for, so this one thing is waited for.
+            if (!steady || Math.hypot(p.pos.x - standard.position.x, p.pos.z - standard.position.z) > 1.6) return;
+            standard.visible = false;
+            s.takenAt = s.t;
+            this.sound.playUi(840);
+            this.hud.objective('Banner recovered', 3);
+        }
+        const secs = Math.ceil(SPOILS_TIME - s.t);
+        if (!standard && left > 0 && secs > 0 && secs !== s.shown) {
+            s.shown = secs;
+            this.hud.objective(`Gather the spoils: ${secs}`, 0);
+        }
+        const done = s.t >= SPOILS_TIME || (left === 0 && s.t >= SPOILS_LEAST);
+        if (done && steady && s.t >= s.takenAt + (standard ? 1.2 : 0)) {
+            this.spoils = null;
+            if (s.shown > 0) this.hud.objective('');
+            this.onStageCleared();
+        }
+    }
+
+    /** A fallen boss throws its rewards clear of the body, toward the middle of the field. */
+    dropBossSpoils(e) {
+        const lastOne = !this.bossFoes.some((f) => f !== e && f.isAlive());
+        const loot = lastOne ? ['valor', 'valor', 'valor'] : ['valor'];
+        const spread = [[2.3, 0], [1.6, -1.05], [1.6, 1.05]];
+        const { min, max } = this.arena();
+        const dir = e.pos.x > this.camX ? -1 : 1;
+        const from = v3(e.pos.x, 1.3, e.pos.z);
+        loot.forEach((type, i) => {
+            const at = v3(
+                clamp(e.pos.x + dir * spread[i][0], min + 0.6, max - 0.6),
+                0,
+                clamp(e.pos.z + spread[i][1], ROAD_MIN_Z + 0.5, ROAD_MAX_Z - 0.5)
+            );
+            this.vfx.spawnPickup(type, at, from);
+        });
+        this.pop(e.pos, lastOne ? 'Spoils of war' : `${HERO_POWER_NAME} flask`, 'note', 2.0);
+    }
+
+    /** Boss banter: an opening threat, then a taunt every so often for as long as it stands. */
+    updateBossTalk(dt) {
+        if (this.bossGloatTimer > 0) this.bossGloatTimer -= dt;
+        const b = this.bossEnemy;
+        if (!b || !b.isAlive() || this.magicFreezeTimer > 0) return;
+        this.bossTalkTimer -= dt;
+        if (this.bossTalkTimer > 0) return;
+        if (!this.bossIntroDone) {
+            // Hold the opening line until the boss has walked into view.
+            if (Math.abs(b.pos.x - this.camX) > 9.6) return;
+            this.bossIntroDone = true;
+            this.bossTalkTimer = 11 + Math.random() * 4;
+            const answer = () => {
+                if (this.mode === 'PLAYING' && this.bossEnemy) this.voice.trigger(this.hero, 'boss', { priority: true });
+            };
+            if (!b.voiceId || !this.voice.speakBoss(b.voiceId, 'intro', b.name, { force: true, onEnd: answer })) answer();
+            return;
+        }
+        const spoke = this.player.isAlive() && this.bossSay('taunt');
+        if (!spoke) this.bossTalkTimer = 2.5;
+    }
+
+    // ---- Boss powers: rising on a follower's life, and feeding on the hero's ----
+
+    isLivingFollower(d) {
+        return d.takeDamage ? d.alive : d.isAlive() && !d.removed;
+    }
+
+    /** The nearest follower a struck-down boss can feed on: its soldiers first, then its hounds. */
+    findLifeDonor(boss) {
+        const taken = new Set(this.bossRituals.map((b) => b.ritual && b.ritual.donor));
+        const nearest = (list, ok) => {
+            let best = null;
+            let bestD = Infinity;
+            for (const o of list) {
+                if (!ok(o) || taken.has(o)) continue;
+                const d = Math.hypot(o.pos.x - boss.pos.x, o.pos.z - boss.pos.z);
+                if (d < bestD) {
+                    bestD = d;
+                    best = o;
+                }
+            }
+            return best;
+        };
+        return nearest(this.enemies, (o) => o !== boss && !o.isBoss && !o.removed && o.isAlive() && o.role !== 'captive' && o.state !== 'RISE')
+            || nearest(this.wildDogs, (o) => o.alive);
+    }
+
+    /**
+     * Asked by a boss at the moment it is struck down (Fighter3D.deathWard). While one of
+     * its followers still lives, the boss does not die: it falls, drains that follower and
+     * rises again with part of its health. Returns true if the death is being held off.
+     * The hero can break the rite by cutting the follower down before the boss is up.
+     */
+    beginBossRevive(e) {
+        if (this.mode !== 'PLAYING' || !(e.revivesLeft > 0) || e.ritual) return false;
+        const donor = this.findLifeDonor(e);
+        if (!donor) return false;
+        e.ritual = { donor, t: 0, dur: 1.9, moteTimer: 0 };
+        this.bossRituals.push(e);
+        this.director.releaseTokens(e);
+        this.hud.banner(`${e.name} will not die`, { kicker: 'Taking a life', style: 'small danger', dur: 1.9 });
+        this.hud.setBossCast('Taking a life', 2.3);
+        this.sound.playBossMagicCast();
+        this.addCameraShake(0.3, 0.2);
+        this.vfx.spawnShockwave(e.pos, 2.6, e.toneHex, 0.5);
+        if (!this.hintsSeen.revive) {
+            this.hintsSeen.revive = true;
+            this.hud.objective('The boss is feeding on a follower. Cut the follower down before the boss rises.', 6);
+        }
+        return true;
+    }
+
+    updateBossRituals(dt) {
+        for (let i = this.bossRituals.length - 1; i >= 0; i--) {
+            const e = this.bossRituals[i];
+            const r = e.ritual;
+            if (!r || e.removed || !this.enemies.includes(e)) {
+                this.bossRituals.splice(i, 1);
+                continue;
+            }
+            if (!this.isLivingFollower(r.donor)) {
+                // The follower was cut down first. Another will do; with none left, the boss is finished.
+                const next = this.findLifeDonor(e);
+                if (!next) {
+                    this.bossRituals.splice(i, 1);
+                    e.ritual = null;
+                    this.failBossRevive(e);
+                    continue;
+                }
+                r.donor = next;
+                r.t = Math.min(r.t, r.dur * 0.4);
+            }
+            const d = r.donor;
+            r.t += dt;
+
+            // The follower is held where it stands while its life is pulled out of it.
+            if (!d.takeDamage && d.isActiveCombatant()) {
+                if (d.state !== 'HIT') d.playAnim('Hit', false, 0.6, 0.1);
+                d.state = 'HIT';
+                d.stateTimer = 0.25;
+                d.vel.x = 0;
+                d.vel.z = 0;
+                d.charging = false;
+                d.pendingArrowFire = false;
+                d.pendingSlam = false;
+                d.superArmor = false;
+            }
+            r.moteTimer -= dt;
+            if (r.moteTimer <= 0) {
+                r.moteTimer = 0.035;
+                const from = v3(d.pos.x + (Math.random() - 0.5) * 0.5, (d.takeDamage ? 0.6 : 1.25) + (Math.random() - 0.5) * 0.7, d.pos.z + 0.15);
+                this.vfx.lifeMote(from, e.pos, { color: e.toneHex, dur: 0.5, yTo: 0.55, size: 0.72 });
+                // The follower glows as it is emptied, so it is plain whom to cut down.
+                if (Math.random() < 0.35) this.vfx.glowPuff(from, { color: e.toneHex, size: 1.3, grow: 0.6, life: 0.3, opacity: 0.55 });
+            }
+
+            if (r.t >= r.dur) {
+                this.bossRituals.splice(i, 1);
+                e.ritual = null;
+                this.completeBossRevive(e, d);
             }
         }
     }
 
-    createEnemyHpBar(enemy) {
-        const wrap = document.createElement('div');
-        wrap.className = `enemy-float-bar ${enemy.isBoss || enemy.role === 'mini_boss' ? 'is-boss' : ''}`;
-        wrap.innerHTML = `
-            <div class="efb-name">${enemy.name}</div>
-            <div class="efb-track"><div class="efb-fill"></div></div>
-        `;
-        this.ui.worldBars.appendChild(wrap);
-        this.hpBarEls.set(enemy, {
-            wrap,
-            nameEl: wrap.querySelector('.efb-name'),
-            fill: wrap.querySelector('.efb-fill'),
+    completeBossRevive(e, donor) {
+        const p = this.player;
+        e.revivesLeft--;
+
+        // The follower pays.
+        this.vfx.spawnHitBurst(v3(donor.pos.x, donor.takeDamage ? 0.6 : 1.2, donor.pos.z + 0.2), e.toneHex, true);
+        if (donor.takeDamage) {
+            donor.takeDamage(99999, 0, false);
+            this.sound.playDogDeath();
+        } else {
+            this.director.releaseTokens(donor);
+            if (donor.isBlocking) donor.setBlocking(false);
+            donor.invulnTimer = 0;
+            donor.hp = 0;
+            donor.vel.set(0, 0, 0);
+            donor.state = 'DEAD';
+            donor.stateTimer = 2.2;
+            donor.playAnim('Death', false, 1.35, 0.08);
+            if (donor.shatters) {
+                this.graveFx.shatter(donor, Math.sign(e.pos.x - donor.pos.x) || 1, donor.tint);
+                donor.root.visible = false;
+                donor.stateTimer = 0.05;
+                this.sound.at(this.panAt(donor.pos.x)).playBoneShatter();
+            } else {
+                this.sound.at(this.panAt(donor.pos.x)).playDeath();
+            }
+        }
+
+        // The boss rises on what it took.
+        e.hp = Math.max(1, Math.round(e.maxHp * e.reviveHealth));
+        e.consecutiveLightHits = 0;
+        e.stateTimer = 0.01;   // ends the knockdown: it gets up, briefly untouchable
+        this.pop(e.pos, `+${e.hp}`, 'heal', e.barHeight);
+        this.vfx.spawnShockwave(e.pos, 4.8, e.toneHex, 0.7);
+        this.pipeline.addFlash(0.4);
+        this.addCameraShake(0.55, 0.3);
+        this.sound.playBossMagicCast();
+        this.hud.banner(`${e.name} rises`, { kicker: 'On stolen life', style: 'small danger', dur: 2.0 });
+        this.hud.setBossCast('Risen', 2.4);
+        this.bossSay('taunt', true, e);
+        if (p && p.isAlive()) {
+            const dx = p.pos.x - e.pos.x;
+            if (Math.hypot(dx, p.pos.z - e.pos.z) < 4.2) {
+                p.setBlocking(false);
+                p.vel.x = (dx >= 0 ? 1 : -1) * 9;
+            }
+        }
+    }
+
+    /** No follower left to feed on: the death that was held off lands after all. */
+    failBossRevive(e) {
+        e.revivesLeft = 0;
+        e.hp = 0;
+        e.state = 'DEAD';
+        e.stateTimer = 2.2;
+        this.hud.setBossCast('');
+        this.hud.banner('The rite is broken', { style: 'small', dur: 1.6 });
+        this.onEnemyKilled(e);
+    }
+
+    /**
+     * A burning circle takes the life of a hero who stands in it, all the time it burns and wherever in it he is;
+     * being knocked down by the fire does not spare him. The boss gets what he loses.
+     */
+    updateBossCircles(dt) {
+        const p = this.player;
+        if (this.magicFreezeTimer > 0) return;
+        for (const z of this.vfx.bossMagicZones) {
+            const boss = z.owner;
+            const burning = z.age >= z.telegraphSec && (z.meteorsLeft > 0 || z.lingering > 0.45);
+            const inside = Math.hypot(p.pos.x - z.center.x, p.pos.z - z.center.z) <= z.radius;
+            if (!burning || !inside || !p.isAlive() || p.state === 'MAGIC' || !boss || !boss.isAlive()) continue;
+            z.sapTimer = (z.sapTimer ?? CIRCLE_TICK) - dt;
+            if (z.sapTimer > 0) continue;
+            z.sapTimer += CIRCLE_TICK;
+            const lost = Math.min(p.hp, Math.max(1, Math.round(p.maxHp * CIRCLE_DRAIN * CIRCLE_TICK * this.difficulty.enemyDamage)));
+            p.sapLife(lost);
+            this.damageTaken += lost;
+            this.comboCount = 0;
+            this.director.onPlayerHurt();
+            this.pop(p.pos, `-${lost}`, 'hurt', 2.3);
+            this.pipeline.addDamagePulse(0.4);
+            this.feedBoss(boss, lost, 6);
+            if (!p.isAlive()) this.bossSay('gloat', true, boss);
+        }
+    }
+
+    /** Whatever health a boss's circle takes from the hero is added to the boss's own. */
+    feedBoss(boss, lost, motes = 14) {
+        const p = this.player;
+        if (!boss || boss.removed || !boss.isAlive() || lost <= 0) return;
+        const gain = Math.max(0, Math.min(Math.round(lost), Math.round(boss.maxHp - boss.hp)));
+        const from = v3(p.pos.x, p.state === 'KNOCKDOWN' ? 0.5 : 1.25, p.pos.z + 0.2);
+        for (let i = 0; i < motes; i++) {
+            this.vfx.lifeMote(from, boss.pos, { color: 0xff3348, size: 0.66, dur: 0.6, delay: i * 0.04, yTo: boss.state === 'KNOCKDOWN' ? 0.55 : 1.5 });
+        }
+        if (gain > 0) {
+            boss.hp += gain;
+            this.pop(boss.pos, `+${gain}`, 'heal', boss.barHeight);
+        }
+        this.hud.setBossCast('Draining your life', 1.8);
+        this.sound.playUi(210);
+    }
+
+    bossSay(event, force = false, who = this.bossEnemy) {
+        if (!who || !who.voiceId || !who.isAlive()) return false;
+        const spoke = this.voice.speakBoss(who.voiceId, event, who.name, { force });
+        if (spoke) this.bossTalkTimer = 10 + Math.random() * 5;
+        return spoke;
+    }
+
+    onStageCleared() {
+        const stage = STAGES[this.stageIdx];
+        this.mode = 'STAGE_CLEAR';
+        this.settleRescues();
+        this.stageClearTimer = stageCaptives(stage) ? 5.2 : 3.4;   // time to read how many were freed
+        this.player.setBlocking(false);
+        this.player.vel.set(0, 0, 0);
+        this.player.state = 'CHEER';
+        this.player.stateTimer = 0;
+        this.player.playAnim('Cheer', true, 1.0, 0.15);
+        this.sound.startBgm('victory');
+        this.sound.playFanfare();
+        this.score += 1000;
+        this.hud.setAdvance(false);
+        const last = this.stageIdx + 1 >= STAGES.length;
+        const victory = stage.standard ? 'The banner of Ziklag is yours' : 'Chapter complete';
+        this.hud.banner(last ? 'The Warlord has fallen' : victory, { kicker: stage.title, dur: 3.0 });
+    }
+
+    advanceToNextStage() {
+        if (this.stageIdx + 1 >= STAGES.length) {
+            // The campaign is won. Where the fort has its great gate, the champions break it down
+            // and the people come out; that scene brings up the last card itself.
+            if (!this.finale.begin()) this.showEnd(true);
+        } else {
+            // Night falls between chapters: the warrior prays, a scripture is read, and
+            // the vigil itself loads the next chapter when the player says Amen.
+            this.interlude.begin(this.stageIdx + 1);
+        }
+    }
+
+    showEnd(victory) {
+        const stage = STAGES[this.stageIdx];
+        const met = this.captivesFreed + this.captivesLost;
+        const enough = met > 0 && this.captivesFreed / met >= RESCUE_NEED;
+        const endings = stage.endings || {};
+        const ending = (this.captivesLost === 0 ? endings.all : enough ? endings.some : endings.few)
+            || { title: 'Ziklag is restored', text: 'The captives walk home under an open sky.' };
+        this.mode = 'END';
+        this.endVictory = victory;
+        this.endShownAt = performance.now();
+        // Over the last scene the card is lighter, so the people can still be seen coming out behind it.
+        const overFinale = victory && this.finale.active;
+        document.getElementById('screen-end').classList.toggle('over-finale', overFinale);
+        if (victory) this.clearSave(); // the campaign is finished; there is nothing left to resume
+        if (victory) this.sound.startBgm(overFinale ? 'triumph' : 'victory');
+        else this.sound.stopBgm();
+
+        // The campaign is judged first of all by how many people it brought home.
+        let points = 60 * (met ? this.captivesFreed / met : 0) + 40 - Math.min(26, this.revivesUsed * 5) - Math.min(14, this.damageTaken / 60);
+        if (this.difficulty.id === 'champion') points += 8;
+        if (this.difficulty.id === 'story') points -= 8;
+        if (!enough) points = Math.min(points, 55);   // however well the fights went, too few came home
+        const rating = !victory ? '—' : points >= 90 ? 'S' : points >= 74 ? 'A' : points >= 56 ? 'B' : 'C';
+        const mins = Math.floor(this.campaignTime / 60);
+        const secs = Math.floor(this.campaignTime % 60);
+
+        this.hud.showHud(false);
+        this.hud.showEnd({
+            kicker: victory ? 'The Rescue of Ziklag' : `${stage.subtitle} — ${stage.title}`,
+            title: victory ? ending.title : 'You have fallen',
+            text: victory
+                ? ending.text.replace('{lost}', this.captivesLost)
+                : 'The Horde marches on with those you love. Stand up. Go again.',
+            rating,
+            stats: [
+                ['Score', this.score.toLocaleString('en-US')],
+                ['Slaves freed', met ? `${this.captivesFreed} of ${met}` : '0'],
+                ...(victory && met ? [['Known as', rescueTitle(this.captivesFreed, this.captivesLost)]] : []),
+                ['Enemies felled', String(this.kills)],
+                ['Best combo', String(this.bestCombo)],
+                ['Parries', String(this.parries)],
+                ['Revives used', String(this.revivesUsed)],
+                ['Difficulty', this.difficulty.name],
+                ['Time', `${mins}:${String(secs).padStart(2, '0')}`],
+            ],
+            primaryLabel: victory ? 'Play again' : 'Retry chapter',
         });
     }
 
-    spawnDamagePopup(worldPos, text, cls = 'dmg-enemy') {
-        const p = worldPos.clone();
-        p.y += 2.25;
-        p.project(this.camera);
-        if (p.z > 1) return;
-
-        const sx = (p.x * 0.5 + 0.5) * window.innerWidth;
-        const sy = (-p.y * 0.5 + 0.5) * window.innerHeight;
-        const el = document.createElement('div');
-        el.className = `dmg-popup ${cls}`;
-        el.textContent = text;
-        el.style.left = `${sx + (Math.random() - 0.5) * 26}px`;
-        el.style.top = `${sy}px`;
-        this.ui.damageLayer.appendChild(el);
-        setTimeout(() => el.remove(), 820);
-    }
-
-    showBanner(text, durationSec = 2.0) {
-        this.ui.banner.textContent = text;
-        this.ui.banner.classList.remove('hidden');
-        clearTimeout(this.bannerTimer);
-        this.bannerTimer = setTimeout(() => {
-            this.ui.banner.classList.add('hidden');
-        }, durationSec * 1000);
-    }
-
-    showHeroSpeechBubble(text) {
-        if (!this.ui.speechBubble) return;
-        this.ui.speechBubble.textContent = `“${text}”`;
-        this.ui.speechBubble.classList.remove('hidden');
-        this.heroSpeechTimer = 2.7;
-    }
-
-    // =========================================================================
-    // INPUT HANDLING (Arrows + A Attack, S/Space Jump, D Magic, F Spin)
-    // =========================================================================
-    onKeyDown(e) {
-        if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
-            e.preventDefault();
+    onEndPrimary() {
+        if (this.mode !== 'END') return;
+        // The key that skipped the last scene must not also start the campaign again.
+        if (performance.now() - (this.endShownAt || 0) < 700) return;
+        this.hud.hideEnd();
+        if (this.endVictory) {
+            this.resetCampaignStats();
+            this.loadStage(0, {});
+        } else {
+            this.revivesUsed = 0;
+            this.damageTaken = 0;
+            this.loadStage(this.stageIdx, { retry: true });
         }
+    }
+
+    togglePause(force) {
+        const want = force === undefined ? !this.paused : force;
+        if (want === this.paused) return;
+        if (want && this.mode !== 'PLAYING') return;
+        this.paused = want;
+        if (want) {
+            this.keys.clear();
+            this.isSprinting = false;
+            if (this.player) this.player.setBlocking(false);
+            this.refreshSettingsUi();
+            this.hud.showPause('pause');
+        } else {
+            this.hud.hidePause();
+            this.clock.getDelta();
+        }
+    }
+
+    // =====================================================================
+    // Input
+    // =====================================================================
+    onKeyDown(e) {
+        const code = e.code;
+        if (e.target && e.target.type === 'range') return;
+        if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) e.preventDefault();
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        const inField = e.target && (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT');
+
+        if (this.paused) {
+            if (code === 'Escape' || code === 'KeyP') this.togglePause(false);
+            return;
+        }
+
+        switch (this.mode) {
+            case 'TITLE':
+                if (inField && code !== 'Enter') return;
+                if (code === 'ArrowLeft') this.selectHero(this.heroIdx - 1);
+                else if (code === 'ArrowRight') this.selectHero(this.heroIdx + 1);
+                else if (code === 'Enter' && !e.repeat) { e.preventDefault(); if (this.readSave()) this.continueCampaign(); else this.beginCampaign(); }
+                else if (/^Digit[1-4]$/.test(code)) this.selectHero(Number(code.slice(5)) - 1);
+                return;
+            case 'CHAPTER':
+                if ((code === 'Enter' || code === 'Space') && !e.repeat) { e.preventDefault(); this.continueFromChapter(); }
+                return;
+            case 'INTERLUDE':
+                this.interlude.onKey(e);
+                return;
+            case 'FINALE':
+                this.finale.onKey(e);
+                return;
+            case 'DIALOG':
+                if ((code === 'Enter' || code === 'Space' || code === 'KeyA') && !e.repeat) { e.preventDefault(); this.advanceDialog(); }
+                return;
+            case 'END':
+                if (code === 'Enter' && !e.repeat) { e.preventDefault(); this.onEndPrimary(); }
+                return;
+            case 'PLAYING':
+                break;
+            default:
+                return;
+        }
+
+        if (code === 'Escape' || code === 'KeyP') {
+            this.togglePause(true);
+            return;
+        }
+        if (e.repeat) return;
         this.sound.ensureContext();
 
-        if (e.code === 'F1') {
-            e.preventDefault();
-            this.ui.controlsModal.classList.toggle('hidden');
-            return;
-        }
-        if (e.code === 'KeyM') {
-            const muted = this.sound.toggleMute();
-            this.ui.muteBtn.textContent = muted ? '🔇 Muted' : '🔊 Sound';
-            return;
-        }
-        if (e.code === 'KeyV') {
-            const on = this.voice.toggle();
-            if (this.ui.voiceBtn) this.ui.voiceBtn.textContent = on ? '🗣 Voice' : '🤫 Quiet';
-            return;
-        }
-        if (e.code === 'F2' && this.mode !== 'LOADING' && this.mode !== 'HERO_SELECT') {
-            e.preventDefault();
-            this.loadStage(this.stageIdx, false);
-            return;
-        }
-        if (e.code === 'F3' && this.mode !== 'LOADING') {
-            e.preventDefault();
-            this.enterHeroSelect();
-            return;
-        }
-
-        if (this.mode === 'HERO_SELECT') {
-            if (e.code === 'ArrowLeft') this.selectHero(this.selectedHeroIdx - 1);
-            else if (e.code === 'ArrowRight') this.selectHero(this.selectedHeroIdx + 1);
-            else if (['Enter', 'Space', 'KeyA'].includes(e.code)) {
-                e.preventDefault();
-                const startIdx = parseInt(this.ui.selectStageJump.value, 10) || 0;
-                this.startNewCampaign(startIdx);
-            }
-            return;
-        }
-        if (this.mode === 'OLD_MAP') {
-            if (['Enter', 'Space', 'KeyA'].includes(e.code)) {
-                e.preventDefault();
-                this.proceedFromOldMap();
-            }
-            return;
-        }
-        if (this.mode === 'DIALOG') {
-            if (['Enter', 'Space', 'KeyA'].includes(e.code)) {
-                e.preventDefault();
-                this.advanceDialog();
-            }
-            return;
-        }
-        if (this.mode === 'GAME_OVER' || this.mode === 'VICTORY') {
-            if (e.code === 'Enter' || e.code === 'Space') {
-                e.preventDefault();
-                this.ui.endPrimaryBtn.click();
-            }
-            return;
-        }
-        if (this.mode !== 'PLAYING' || !this.player) return;
-
-        if (!e.repeat && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
-            const dir = e.code === 'ArrowRight' ? 1 : -1;
+        if (code.startsWith('Arrow')) {
             const now = performance.now();
-            if (dir === this.lastTapDir && now - this.lastTapTime < 280) {
+            if ((code === 'ArrowLeft' || code === 'ArrowRight') && this.lastArrowTap.code === code && now - this.lastArrowTap.time < 270) {
                 this.isSprinting = true;
             }
-            this.lastTapDir = dir;
-            this.lastTapTime = now;
+            this.lastArrowTap = { code, time: now };
         }
+        this.keys.add(code);
 
-        this.keys.add(e.code);
-
-        if (!e.repeat) {
-            if (e.code === 'KeyA' || e.code === 'KeyJ') {
-                const closeMelee = this.isCloseRangeForArcher();
-                if (this.player.triggerAttack(closeMelee)) {
-                    if (this.player.isArcherHero && !closeMelee) this.sound.playBowDraw();
-                    else this.sound.playSlash(false);
-                }
-            } else if (e.code === 'KeyS' || e.code === 'Space' || e.code === 'KeyK') {
-                if (this.player.triggerJump()) this.sound.playUi(320);
-            } else if (e.code === 'KeyF' || e.code === 'KeyU') {
-                const closeMelee = this.isCloseRangeForArcher();
-                if (this.player.triggerSpin(closeMelee)) {
-                    if (this.player.isArcherHero && !closeMelee) this.sound.playBowDraw();
-                    else this.sound.playSlash(true);
-                }
-            } else if (e.code === 'KeyD' || e.code === 'KeyL') {
-                this.castHeroMagic();
-            }
+        const p = this.player;
+        if (!p) return;
+        // In a guard's arms every button does the same thing, except the hero's power, which is out of them at once.
+        if (this.grapple.on && code !== 'KeyD' && code !== 'KeyL') {
+            if (!code.startsWith('Arrow') && code !== 'KeyC' && code !== 'KeyQ' && code !== 'KeyB' && !code.startsWith('Shift')) this.grapple.struggle();
+            return;
+        }
+        switch (code) {
+            case 'KeyA': case 'KeyJ':
+                this.mouseMoveTarget = null;
+                // Attack at a full run becomes a diving thrust.
+                if (p.state === 'RUN' && !p.triggerDive()) p.triggerAttack(this.isCloseRangeForArcher());
+                else if (p.state !== 'DIVE') p.triggerAttack(this.isCloseRangeForArcher());
+                break;
+            case 'KeyE': case 'KeyO':
+                this.mouseMoveTarget = null;
+                this.mouseAttackTarget = null;
+                if (p.state === 'RUN') p.triggerDive();
+                else p.triggerKick();
+                break;
+            // The two chain skills: on their own from a standstill, or worked into a chain of attacks.
+            case 'KeyW': case 'KeyY':
+                this.mouseMoveTarget = null;
+                this.mouseAttackTarget = null;
+                p.triggerKnee();
+                break;
+            case 'KeyR': case 'KeyH':
+                this.mouseMoveTarget = null;
+                this.mouseAttackTarget = null;
+                p.triggerBackhand();
+                break;
+            case 'KeyS': case 'Space': case 'KeyK':
+                if (p.triggerJump()) this.sound.playUi(320);
+                break;
+            case 'KeyF': case 'KeyU':
+                p.triggerSpin(this.isCloseRangeForArcher());
+                break;
+            case 'KeyD': case 'KeyL':
+                this.castArt();
+                break;
+            case 'KeyX': case 'KeyI':
+                this.playerDash();
+                break;
+            case 'KeyQ':
+                this.cycleQueuedHero();
+                break;
+            case 'KeyB':
+                this.toggleBow();
+                break;
+            default:
+                break;
         }
     }
 
     onKeyUp(e) {
         this.keys.delete(e.code);
-        if (!this.keys.has('ArrowLeft') && !this.keys.has('ArrowRight')) {
-            this.isSprinting = false;
+        if (!this.keys.has('ArrowLeft') && !this.keys.has('ArrowRight')) this.isSprinting = false;
+    }
+
+    playerDash() {
+        const p = this.player;
+        let dx = 0;
+        let dz = 0;
+        if (this.keys.has('ArrowLeft')) dx -= 1;
+        if (this.keys.has('ArrowRight')) dx += 1;
+        if (this.keys.has('ArrowUp')) dz -= 1;
+        if (this.keys.has('ArrowDown')) dz += 1;
+        if (dx === 0 && dz === 0) dx = p.facingRight ? 1 : -1;
+        if (p.triggerDash(dx, dz)) {
+            this.mouseMoveTarget = null;
+            this.mouseAttackTarget = null;
+            this.sound.playSlash(false);
+            this.vfx.spawnMoveRing(p.pos.x, p.pos.z, true);
         }
     }
 
-    // =========================================================================
-    // MOUSE CONTROLS: 3D HERO PICKING + IN-GAME CLICK/DRAG MOVE & COMBAT
-    // =========================================================================
     updateMouseRay(clientX, clientY) {
         const rect = this.canvas.getBoundingClientRect();
         this.mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -1202,129 +1883,89 @@ class GoldenAxeWebGame {
     }
 
     pickEnemyAtRay() {
-        let bestEnemy = null;
+        let best = null;
         let bestDist = Infinity;
         const sphere = new THREE.Sphere();
-        const hitPt = new THREE.Vector3();
-        for (const e of this.enemies) {
-            if (!e.isHittable()) continue;
-            sphere.center.set(e.pos.x, e.pos.y + 1.15, e.pos.z);
-            sphere.radius = e.bodyRadius * 1.48;
-            if (this.raycaster.ray.intersectSphere(sphere, hitPt)) {
-                const d = this.raycaster.ray.origin.distanceToSquared(hitPt);
+        const hit = new THREE.Vector3();
+        const test = (ent, y, r) => {
+            if (!ent.isHittable()) return;
+            sphere.center.set(ent.pos.x, ent.pos.y + y, ent.pos.z);
+            sphere.radius = r;
+            if (this.raycaster.ray.intersectSphere(sphere, hit)) {
+                const d = this.raycaster.ray.origin.distanceToSquared(hit);
                 if (d < bestDist) {
                     bestDist = d;
-                    bestEnemy = e;
+                    best = ent;
                 }
             }
-        }
-        for (const dog of this.wildDogs) {
-            if (!dog.isHittable()) continue;
-            sphere.center.set(dog.pos.x, dog.pos.y + 0.65, dog.pos.z);
-            sphere.radius = 0.95;
-            if (this.raycaster.ray.intersectSphere(sphere, hitPt)) {
-                const d = this.raycaster.ray.origin.distanceToSquared(hitPt);
-                if (d < bestDist) {
-                    bestDist = d;
-                    bestEnemy = dog;
-                }
-            }
-        }
-        return bestEnemy;
+        };
+        for (const e of this.enemies) test(e, 1.15, e.bodyRadius * 1.48);
+        for (const d of this.wildDogs) test(d, 0.65, 0.95);
+        for (const r of this.cavalry.riders) test(r.mark, 1.15, 1.35);
+        // The door of a wagon, when nobody stands in front of it.
+        if (!best && this.caravan) test(this.caravan.doorTarget, 1.9, 1.45);
+        return best;
     }
 
     pickGroundPoint() {
         if (!this.raycaster.ray.intersectPlane(this.groundPlane, this.mouseHitPt)) return null;
-        const stageDef = STAGES[this.stageIdx];
-        const minWalkX = stageDef && stageDef.isBonus ? this.stageMinX : Math.max(this.stageMinX, this.camX - 8.2);
-        const maxWalkX =
-            stageDef && stageDef.isBonus
-                ? this.stageMaxX
-                : this.waveActive
-                    ? Math.min(this.stageMaxX, this.waveLockX + 7.6)
-                    : this.stageMaxX;
-        const gx = Math.max(minWalkX, Math.min(maxWalkX, this.mouseHitPt.x));
-        const gz = Math.max(ROAD_MIN_Z, Math.min(ROAD_MAX_Z, this.mouseHitPt.z));
-        return new THREE.Vector3(gx, 0, gz);
+        const { min, max } = this.arena();
+        return v3(clamp(this.mouseHitPt.x, min, max), 0, clamp(this.mouseHitPt.z, ROAD_MIN_Z, ROAD_MAX_Z));
     }
 
-    onCanvasPointerDown(e) {
+    onPointerDown(e) {
         this.sound.ensureContext();
         this.updateMouseRay(e.clientX, e.clientY);
 
-        // 1. 3D HERO SELECT: Click directly on any 3D champion (double-click to embark!)
-        if (this.mode === 'HERO_SELECT') {
-            if (e.button !== 0) return;
+        if (this.mode === 'TITLE') {
+            if (e.button !== 0 || this.paused) return;
             const hits = this.raycaster.intersectObjects(this.heroPickTargets, false);
-            if (hits.length > 0) {
-                const idx = hits[0].object.userData.heroIdx;
-                if (typeof idx === 'number') {
-                    const now = performance.now();
-                    const isDoubleClick = idx === this.lastHeroPickIdx && now - this.lastHeroPickTime < 400;
-                    this.lastHeroPickIdx = idx;
-                    this.lastHeroPickTime = now;
-                    this.selectHero(idx, true);
-                    if (isDoubleClick) {
-                        const startIdx = parseInt(this.ui.selectStageJump.value, 10) || 0;
-                        this.startNewCampaign(startIdx);
-                    }
-                }
-            }
+            if (hits.length) this.selectHero(hits[0].object.userData.heroIdx);
+            return;
+        }
+        if (this.mode !== 'PLAYING' || this.paused || !this.player) return;
+        const p = this.player;
+        if (this.grapple.on) {
+            this.grapple.struggle();
             return;
         }
 
-        if (this.mode !== 'PLAYING' || !this.player) return;
-
-        // 2. RIGHT-CLICK: 360° Spinning Heavy Attack (Sword Spin up close, Twin Arrows at range for Archer!)
         if (e.button === 2) {
             const pt = this.pickGroundPoint();
-            if (pt) this.player.facingRight = pt.x >= this.player.pos.x;
+            if (pt && !MOVE_LOCKED.includes(p.state)) p.facingRight = pt.x >= p.pos.x;
             this.mouseMoveTarget = null;
             this.mouseAttackTarget = null;
-            const closeMelee = this.isCloseRangeForArcher();
-            if (this.player.triggerSpin(closeMelee)) {
-                if (this.player.isArcherHero && !closeMelee) this.sound.playBowDraw();
-                else this.sound.playSlash(true);
-            }
+            p.triggerSpin(this.isCloseRangeForArcher());
             return;
         }
-
-        // 3. MIDDLE-CLICK: Jump!
         if (e.button === 1) {
             e.preventDefault();
-            if (this.player.triggerJump()) this.sound.playUi(320);
+            if (p.triggerJump()) this.sound.playUi(320);
             return;
         }
-
         if (e.button !== 0) return;
         this.mouseDown = true;
 
-        // 4. LEFT-CLICK ON AN ENEMY / THIEF / DOG: Sword melee up close, or Bow shot from range if Archer Hero!
         const enemy = this.pickEnemyAtRay();
         if (enemy) {
             this.mouseAttackTarget = enemy;
             this.mouseMoveTarget = null;
-            const dx = enemy.pos.x - this.player.pos.x;
-            const dz = Math.abs(enemy.pos.z - this.player.pos.z);
-            this.player.facingRight = dx >= 0;
-            const strikeRangeX = this.player.isArcherHero ? 9.5 : 2.45;
-            if (Math.abs(dx) <= strikeRangeX && dz <= 1.2) {
-                const closeMelee = this.player.isArcherHero ? Math.abs(dx) <= 2.75 : true;
-                if (this.player.triggerAttack(closeMelee)) {
-                    if (this.player.isArcherHero && !closeMelee) this.sound.playBowDraw();
-                    else this.sound.playSlash(false);
-                }
+            const dx = enemy.pos.x - p.pos.x;
+            const dz = Math.abs(enemy.pos.z - p.pos.z);
+            const range = p.bowReady && !enemy.isDoor ? 9.5 : 2.45;
+            if (Math.abs(dx) <= range && dz <= 1.2) {
+                if (!MOVE_LOCKED.includes(p.state)) p.facingRight = dx >= 0;
+                p.triggerAttack(p.isArcherHero ? Math.abs(dx) <= 2.75 : true);
             } else {
                 this.mouseSprint = Math.abs(dx) > 4.2;
             }
             return;
         }
 
-        // 5. LEFT-CLICK ON GROUND: Move smoothly to clicked point (far or double-click = sprint!)
         const pt = this.pickGroundPoint();
         if (pt) {
             const now = performance.now();
-            const dist = Math.hypot(pt.x - this.player.pos.x, pt.z - this.player.pos.z);
+            const dist = Math.hypot(pt.x - p.pos.x, pt.z - p.pos.z);
             this.mouseSprint = dist > 4.5 || now - this.lastGroundClickTime < 300;
             this.lastGroundClickTime = now;
             this.mouseAttackTarget = null;
@@ -1333,752 +1974,81 @@ class GoldenAxeWebGame {
         }
     }
 
-    onCanvasPointerMove(e) {
-        this.updateMouseRay(e.clientX, e.clientY);
-
-        if (this.mode === 'HERO_SELECT') {
+    onPointerMove(e) {
+        if (this.paused) return;
+        if (this.mode === 'TITLE') {
+            this.updateMouseRay(e.clientX, e.clientY);
             const hits = this.raycaster.intersectObjects(this.heroPickTargets, false);
-            this.canvas.style.cursor = hits.length > 0 ? 'pointer' : 'default';
+            this.canvas.style.cursor = hits.length ? 'pointer' : 'default';
             return;
         }
-
-        if (this.mode !== 'PLAYING' || !this.player) {
-            this.canvas.style.cursor = 'default';
-            return;
-        }
-
-        // Hover cue: crosshair over enemies, pointer over walkable ground
-        const hoverEnemy = this.pickEnemyAtRay();
-        this.canvas.style.cursor = hoverEnemy ? 'crosshair' : 'pointer';
-
-        // Holding Left Mouse Button smoothly steers the hero toward the cursor!
+        if (this.mode !== 'PLAYING' || !this.player) return;
         if (this.mouseDown && !this.mouseAttackTarget) {
+            this.updateMouseRay(e.clientX, e.clientY);
             const pt = this.pickGroundPoint();
             if (pt) {
-                const dist = Math.hypot(pt.x - this.player.pos.x, pt.z - this.player.pos.z);
-                this.mouseSprint = dist > 4.2;
+                this.mouseSprint = Math.hypot(pt.x - this.player.pos.x, pt.z - this.player.pos.z) > 4.2;
                 this.mouseMoveTarget = pt;
             }
         }
     }
 
-    // =========================================================================
-    // AUTHENTIC TIERED HERO MAGIC (Actor.java UsingMagic + Volcano/Fire/Lightning)
-    // =========================================================================
-    getBossMinHpFloor(enemy) {
-        if (!enemy.isBoss) return 0;
-        // Enemy.java:579 — Boss cannot drop below MAX_ENERGY/4 (20 HP) while non-boss enemies live!
-        const nonBossAlive = this.enemies.some(
-            (other) => other !== enemy && !other.isBoss && other.role !== 'thief' && other.state !== 'DEAD'
-        );
-        return nonBossAlive || this.pendingReinforcements.length > 0 ? BOSS_GUARD_MIN_HP : 0;
+    // =====================================================================
+    // Player
+    // =====================================================================
+    /**
+     * The archer looses a shot: one arrow from the quiver, however many shafts the shot throws
+     * (the finisher's fan). The sweep's pair and the whirlwind's volleys cost nothing: see
+     * checkPlayerAttackHits. False when the quiver is empty.
+     */
+    spendHeroArrow(p) {
+        if (!p.spendArrow()) return false;
+        if (p.arrows === 0) {
+            this.sound.playUi(300);
+            this.hud.objective('The quiver is empty. Sword out.', 4.5);
+        } else if (p.arrows === 10) {
+            this.hud.objective('Ten arrows left', 2.5);
+        }
+        return true;
     }
 
-    castHeroMagic() {
-        if (!this.player) return;
-        const heroDef = HEROES[this.selectedHeroIdx];
-        const tier = getHeroMagicTier(heroDef, this.player.potions);
-        if (!tier || !this.player.triggerMagic(tier.consume)) return;
-
-        this.magicUsed++;
-        this.magicFreezeTimer = 1.05; // Freezes enemies during magic cast just like Actor.java!
-        this.sound.playMagic(heroDef.magicElement);
-        this.voice.trigger(heroDef, 'magic', { enemiesLeft: this.enemies.length, priority: true });
-        this.showBanner(`✦ ${tier.name} (${tier.damage} DMG)! ✦`, 1.6);
-        this.addCameraShake(0.75, 0.36);
-
-        const targets = this.enemies.filter((e) => e.state !== 'DEAD' && e.state !== 'RUN_AWAY');
-        const tierPower = Math.min(2.2, Math.max(1.05, tier.damage / 65));
-        this.addCameraShake(0.95, 0.44);
-        this.vfx.spawnMagicStorm(this.player.pos, heroDef.magicElement, targets, tierPower);
-
-        for (const e of targets) {
-            const knockDir = e.pos.x >= this.player.pos.x ? 1 : -1;
-            const minFloor = this.getBossMinHpFloor(e);
-            // Magic hits even knocked-down foes if alive, and knocks items out of thieves (Thief.isMagicHittable!)
-            e.invulnTimer = 0;
-            if (e.role === 'thief' && e.itemCount > 0) {
-                if (e.takeHit(0, knockDir, true, 0)) {
-                    this.vfx.spawnPickup(e.drop || 'potion', e.pos);
-                    this.spawnDamagePopup(e.pos, e.drop === 'food' ? 'FOOD!' : 'POTION!', 'dmg-magic');
-                    this.score += 100;
-                }
-            } else if (e.state !== 'DEAD') {
-                if (e.state === 'KNOCKDOWN' || e.state === 'GET_UP') {
-                    e.state = 'HIT';
-                }
-                if (e.takeHit(tier.damage, knockDir, true, minFloor)) {
-                    const guarded = minFloor > 0 && e.hp === minFloor;
-                    this.spawnDamagePopup(e.pos, guarded ? `GUARDED! (${e.hp})` : `-${tier.damage}`, 'dmg-magic');
-                    this.score += tier.damage * 4;
-                    if (e.state === 'DEAD') this.onEnemyKilled(e);
-                }
-            }
-        }
-        // Hero Magic also blasts airborne Sky Firebirds right out of the sky!
-        for (const b of this.skyBirds) {
-            if (b.alive && b.takeHit(tier.damage)) {
-                this.vfx.spawnHitBurst(b.pos, 0xff9a24, true);
-                this.spawnDamagePopup(b.pos, `-${tier.damage} SKY KILL!`, 'dmg-magic');
-                this.onSkyBirdKilled(b);
-            }
-        }
-        // Hero Magic also obliterates any attacking Wild Dogs / Hellhounds!
-        for (const dog of this.wildDogs) {
-            if (dog.isHittable()) {
-                const knockDir = dog.pos.x >= this.player.pos.x ? 1 : -1;
-                const killed = dog.takeDamage(tier.damage, knockDir, true);
-                this.vfx.spawnHitBurst(dog.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), 0xff9a24, true);
-                this.spawnDamagePopup(dog.pos, killed ? '🐺 HOUND SLAIN!' : `-${tier.damage}`, 'dmg-magic');
-                if (killed) this.onWildDogKilled(dog);
-            }
-        }
-        this.updatePlayerHud();
-    }
-
-    addCameraShake(duration, magnitude) {
-        this.shakeTimer = Math.max(this.shakeTimer, duration);
-        this.shakeMag = Math.max(this.shakeMag, magnitude);
-    }
-
-    // =========================================================================
-    // MAIN GAME LOOP
-    // =========================================================================
-    loop() {
-        requestAnimationFrame(() => this.loop());
-        const rawDt = Math.min(0.05, this.clock.getDelta());
-
-        if (this.mode === 'HERO_SELECT') {
-            this.updateHeroSelect(rawDt);
-        } else if (this.mode === 'PLAYING' || this.mode === 'STAGE_CLEAR') {
-            this.updateGameplay(rawDt);
-        } else if (this.mode === 'DIALOG' && this.player) {
-            this.player.mixer.update(rawDt);
-            this.world.update(rawDt, this.camX);
-        }
-
-        this.composer.render();
-    }
-
-    updateHeroSelect(dt) {
-        const t = performance.now() * 0.001;
-        const xs = this.getHeroSelectXs();
-        const targetX = xs[this.selectedHeroIdx];
-
-        this.selectRing.position.x += (targetX - this.selectRing.position.x) * Math.min(1, dt * 10);
-        this.selectRing.rotation.z = t * 1.4;
-        this.selectSpot.position.x += (targetX - this.selectSpot.position.x) * Math.min(1, dt * 10);
-        this.selectSpot.target.position.set(this.selectSpot.position.x, 1.35, 0.5);
-        this.selectSpot.target.updateMatrixWorld();
-
-        // Animate roaring ancient hall fire braziers & drifting golden hall dust motes!
-        for (const fp of this.selectHallFires || []) {
-            fp.age += dt * fp.speed;
-            if (fp.age >= 1.0) fp.age -= 1.0;
-            const a = fp.age;
-            fp.sprite.position.set(
-                fp.ox + Math.sin(t * 7.5 + fp.phase + a * 5.0) * 0.14 * a,
-                fp.oy + a * 1.15,
-                fp.oz
-            );
-            fp.sprite.scale.set(0.65 + (1 - a) * 0.35, 0.9 + Math.sin(a * Math.PI) * 0.55, 1);
-            fp.mat.opacity = Math.sin(a * Math.PI) * 0.92;
-        }
-        for (const bl of this.selectHallLights || []) {
-            bl.light.intensity = bl.baseInt * (0.82 + 0.18 * Math.sin(t * 14 + bl.phase));
-        }
-        for (const m of this.selectHallMotes || []) {
-            m.mesh.position.y += dt * m.spd * 0.32;
-            m.mesh.position.x = m.ox + Math.sin(t * 0.8 + m.phase) * 0.45;
-            if (m.mesh.position.y > 5.8) m.mesh.position.y = 0.4;
-        }
-
-        this.selectFighters.forEach((f, i) => {
-            f.mixer.update(dt);
-            const active = i === this.selectedHeroIdx;
-            const baseYaw = f.selectBaseYaw || 0;
-            const targetYaw = active ? baseYaw + Math.sin(t * 0.9) * 0.26 : baseYaw;
-            f.root.rotation.y += (targetYaw - f.root.rotation.y) * Math.min(1, dt * 6);
-            if (f.bowRig) f.updateBowAlignment(true);
-            if (f.swordRig) f.updateSwordAlignment();
-        });
-    }
-
-    updateGameplay(dt) {
-        if (this.hitStopTimer > 0) {
-            this.hitStopTimer -= dt;
-            this.updateCamera(dt);
-            this.updateWorldHpBars();
+    /** B: the archer puts her bow away, to fight with the sword and keep her arrows, or takes it up again. */
+    toggleBow() {
+        const p = this.player;
+        if (!p || !p.isArcherHero || !Number.isFinite(p.arrows) || this.mode !== 'PLAYING' || p.state === 'DEAD') return;
+        if (p.arrows <= 0) {
+            this.sound.playUi(210);
+            this.hud.objective('The quiver is empty.', 2);
             return;
         }
-
-        if (this.magicFreezeTimer > 0) {
-            this.magicFreezeTimer -= dt;
-        }
-
-        if (this.comboDecayTimer > 0) {
-            this.comboDecayTimer -= dt;
-            if (this.comboDecayTimer <= 0) {
-                this.comboCount = 0;
-                this.ui.comboBadge.classList.add('hidden');
-            }
-        }
-
-        const stageDef = STAGES[this.stageIdx];
-        const minWalkX = stageDef.isBonus ? this.stageMinX : Math.max(this.stageMinX, this.camX - 8.2);
-        const maxWalkX = stageDef.isBonus
-            ? this.stageMaxX
-            : this.waveActive
-                ? Math.min(this.stageMaxX, this.waveLockX + 7.6)
-                : this.stageMaxX;
-
-        // 1. Player Movement & Input
-        if (this.mode === 'PLAYING' && this.player) {
-            this.updatePlayerMovement();
-            this.player.update(dt, minWalkX, maxWalkX);
-            this.checkPlayerAttackHits();
-        } else if (this.mode === 'STAGE_CLEAR' && this.player) {
-            this.player.vel.set(0, 0, 0);
-            this.player.update(dt, ROAD_MIN_X, ROAD_MAX_X);
-            this.stageClearTimer -= dt;
-            if (this.stageClearTimer <= 0) {
-                this.advanceToNextStage();
-            }
-        }
-
-        // 2. Authentic EnemiesManager 2-slot flanking strategy
-        this.assignFlankingSlots();
-
-        // 3. Update Enemies & AI (paused during Magic freeze except hit reactions)
-        for (let i = this.enemies.length - 1; i >= 0; i--) {
-            const e = this.enemies[i];
-            if (this.mode === 'PLAYING' && this.player && this.player.state !== 'DEAD' && this.magicFreezeTimer <= 0) {
-                this.updateEnemyAI(e, dt);
-            } else if (this.magicFreezeTimer > 0 && e.isActiveCombatant()) {
-                e.vel.x = 0;
-                e.vel.z = 0;
-            }
-            if (e.role === 'archer') {
-                // Keep Flame Archers strictly inside the visible arena once entered (NEVER off-screen!)
-                const arenaMin = minWalkX + 0.8;
-                const arenaMax = maxWalkX - 0.8;
-                if (!e.enteredArena && e.pos.x >= arenaMin && e.pos.x <= arenaMax) {
-                    e.enteredArena = true;
-                }
-                const eMin = e.enteredArena ? arenaMin : minWalkX - 4;
-                const eMax = e.enteredArena ? arenaMax : maxWalkX + 5;
-                e.update(dt, eMin, eMax);
-            } else {
-                e.update(dt, minWalkX - 4, maxWalkX + 5);
-            }
-            if (this.magicFreezeTimer <= 0) {
-                if (e.pendingArrowFire) {
-                    e.pendingArrowFire = false;
-                    const dirX = e.facingRight ? 1 : -1;
-                    this.sound.playArrowRelease();
-                    this.vfx.spawnFlamingArrow(e.getArrowLaunchPoint(), dirX, e.damage, e.eliteArrows);
-                }
-                this.checkEnemyAttackHit(e);
-            }
-
-            if (e.removed) {
-                if (this.leftAttacker === e) this.leftAttacker = null;
-                if (this.rightAttacker === e) this.rightAttacker = null;
-                this.playGroup.remove(e.root);
-                const bar = this.hpBarEls.get(e);
-                if (bar) {
-                    bar.wrap.remove();
-                    this.hpBarEls.delete(e);
-                }
-                this.enemies.splice(i, 1);
-            }
-        }
-
-        // 3b. Update Airborne Sky Firebirds (Stages 5, 7, 9)
-        for (let i = this.skyBirds.length - 1; i >= 0; i--) {
-            const b = this.skyBirds[i];
-            if (this.mode === 'PLAYING' && this.magicFreezeTimer <= 0) {
-                b.update(dt, this.player, this.camX);
-                if (b.pendingDrop) {
-                    b.pendingDrop = false;
-                    this.sound.playBirdScreech();
-                    this.vfx.spawnFallingFireball(b.pos, MELEE_DAMAGE);
-                }
-            }
-            if (b.removed) {
-                this.playGroup.remove(b.root);
-                const bar = this.hpBarEls.get(b);
-                if (bar) {
-                    bar.wrap.remove();
-                    this.hpBarEls.delete(b);
-                }
-                this.skyBirds.splice(i, 1);
-            }
-        }
-
-        // 3c. Update Killable 3D Wild War Dogs / Hellhounds
-        for (let i = this.wildDogs.length - 1; i >= 0; i--) {
-            const dog = this.wildDogs[i];
-            if (this.mode === 'PLAYING' && this.magicFreezeTimer <= 0) {
-                dog.update(dt, this.player, minWalkX, maxWalkX, (d, dmg, dirX) => {
-                    if (this.player && this.player.canBlockFromDirection(dirX)) {
-                        this.player.onShieldBlocked(dirX);
-                        this.sound.playShieldBlock();
-                        this.vfx.spawnBlockSparks(this.player.pos, this.player.facingRight);
-                        this.spawnDamagePopup(this.player.pos, '🛡 HOUND BLOCKED!', 'dmg-block');
-                        d.deflectByShield(-dirX);
-                        this.addCameraShake(0.11, 0.10);
-                    } else {
-                        this.applyDamageToPlayer(dmg, dirX, false);
-                    }
-                });
-                if (dog.pendingBark) {
-                    dog.pendingBark = false;
-                    this.sound.playDogBark();
-                }
-            } else if (!dog.alive) {
-                dog.update(dt, this.player, minWalkX, maxWalkX, null);
-            }
-            if (dog.removed) {
-                this.playGroup.remove(dog.root);
-                const bar = this.hpBarEls.get(dog);
-                if (bar) {
-                    bar.wrap.remove();
-                    this.hpBarEls.delete(dog);
-                }
-                this.wildDogs.splice(i, 1);
-            }
-        }
-
-        // 3d. Deadly Pop-Up Ground Spike Traps (Cursed Graveyard & Death Adder's Castle!)
-        if (this.mode === 'PLAYING') {
-            this.checkGroundSpikeTraps();
-        }
-
-        // 4. Solid 2.5D Body Separation (Zero character-to-character clipping!)
-        this.resolveBodySeparation(minWalkX, maxWalkX);
-
-        // 5. VFX, Pickups & Death Adder Fire Waves
-        this.vfx.update(
-            dt,
-            this.player,
-            (type, pos) => {
-                this.sound.playPickup();
-                if (type === 'potion') {
-                    this.player.potions = Math.min(this.player.maxPotions, this.player.potions + 1);
-                    this.spawnDamagePopup(pos, '+1 MAGIC PENDANT', 'dmg-magic');
-                } else if (type === 'health_pill') {
-                    // Restores 1 full Health Bar (+16 HP) with emerald healing burst!
-                    this.player.hp = Math.min(this.player.maxHp, this.player.hp + ENERGY_PER_BAR);
-                    this.vfx.spawnHitBurst(this.player.pos.clone().add(new THREE.Vector3(0, 1.25, 0.2)), 0x52ff96, false);
-                    this.spawnDamagePopup(pos, `💊 +1 BAR (+${ENERGY_PER_BAR} HP)`, 'dmg-heal');
-                } else {
-                    // Exact original Actor.recoverEnergy() = +16 HP (1 full life bar)
-                    this.player.hp = Math.min(this.player.maxHp, this.player.hp + ENERGY_PER_BAR);
-                    this.vfx.spawnHitBurst(this.player.pos.clone().add(new THREE.Vector3(0, 1.25, 0.2)), 0x52ff96, false);
-                    this.spawnDamagePopup(pos, `+${ENERGY_PER_BAR} HP`, 'dmg-heal');
-                }
-                this.score += 150;
-                this.updatePlayerHud();
-            },
-            (projDmg, knockDirX, heavy = true, unblockable = false) => {
-                this.applyDamageToPlayer(projDmg, knockDirX, heavy, unblockable);
-            },
-            () => {
-                this.sound.playMeteorImpact();
-                this.addCameraShake(0.14, 0.14);
-            }
-        );
-
-        // 5b. Update Playable Archer Hero Arrows (Lyra Flamebow) against Enemies, Wild Dogs & Sky Firehawks!
-        this.vfx.updateHeroProjectiles(dt, this.enemies, this.wildDogs, this.skyBirds, (kind, target, dmg, knockDir, heavy) => {
-            const heroDef = HEROES[this.selectedHeroIdx];
-            if (kind === 'bird') {
-                if (target.takeHit(dmg)) {
-                    this.sound.playHit(true);
-                    this.spawnDamagePopup(target.pos, target.alive ? `🏹 SKY HIT -${dmg}!` : '🏹 FIREHAWK SHOT DOWN!', 'dmg-crit');
-                    this.score += 120;
-                    if (!target.alive) this.onSkyBirdKilled(target);
-                }
-            } else if (kind === 'dog') {
-                const killed = target.takeDamage(dmg, knockDir, heavy);
-                this.sound.playHit(heavy);
-                this.spawnDamagePopup(target.pos, killed ? '🏹 HOUND SLAIN!' : `-${dmg}`, killed ? 'dmg-crit' : 'dmg-enemy');
-                this.comboCount++;
-                this.comboDecayTimer = 2.6;
-                if (this.comboCount >= 2) {
-                    this.ui.comboBadge.textContent = `${this.comboCount} HIT COMBO!`;
-                    this.ui.comboBadge.classList.remove('hidden');
-                }
-                if (killed) this.onWildDogKilled(target);
-            } else {
-                const minFloor = this.getBossMinHpFloor(target);
-                if (target.takeHit(dmg, knockDir, heavy, minFloor)) {
-                    this.sound.playHit(heavy);
-                    if (target.role === 'thief') {
-                        this.vfx.spawnPickup(target.drop || 'potion', target.pos);
-                        this.spawnDamagePopup(target.pos, target.drop === 'food' ? 'HEALTH CHEST!' : 'MAGIC PENDANT!', 'dmg-magic');
-                        this.score += 100;
-                    } else {
-                        const guarded = minFloor > 0 && target.hp === minFloor;
-                        const label = guarded ? 'GUARDS FIRST!' : heavy ? `🏹 PIERCE -${dmg}!` : `-${dmg}`;
-                        this.spawnDamagePopup(target.pos, label, heavy ? 'dmg-crit' : 'dmg-enemy');
-                        this.score += heavy ? 45 : 22;
-                        this.comboCount++;
-                        this.comboDecayTimer = 2.6;
-                        if (this.comboCount >= 2) {
-                            this.ui.comboBadge.textContent = `${this.comboCount} HIT COMBO!`;
-                            this.ui.comboBadge.classList.remove('hidden');
-                        }
-                        this.voice.trigger(heroDef, 'hit', { combo: this.comboCount, enemiesLeft: this.enemies.length });
-                        if (target.state === 'DEAD') this.onEnemyKilled(target);
-                    }
-                }
-            }
-            this.updatePlayerHud();
-        });
-
-        // 6. Reinforcements (`wait_until_actors_death`), Wave Progression & Stage Clear
-        if (this.mode === 'PLAYING') {
-            const livingDogs = this.wildDogs.filter((d) => d.alive).length;
-            const livingNonBoss = this.enemies.filter((e) => !e.isBoss && e.role !== 'thief' && e.state !== 'DEAD').length + livingDogs;
-            const livingAll = this.enemies.filter((e) => e.state !== 'DEAD').length + livingDogs;
-
-            // Spawn next reinforcement sub-batch once non-boss foes in current batch fall!
-            if (this.waveActive && this.pendingReinforcements.length > 0 && livingNonBoss === 0 && !this.spawningReinforcements) {
-                this.spawningReinforcements = true;
-                const nextBatch = this.pendingReinforcements.shift();
-                this.showBanner('⚔ REINFORCEMENTS ARRIVE!', 1.4);
-                this.spawnEnemyBatch(nextBatch).then(() => {
-                    this.spawningReinforcements = false;
-                });
-            }
-
-            if (this.waveActive && !this.spawningWave && livingAll === 0 && this.pendingReinforcements.length === 0 && !this.spawningReinforcements) {
-                this.waveActive = false;
-                this.waveIdx++;
-                this.ui.bossBox.classList.add('hidden');
-                if (this.waveIdx >= stageDef.waves.length) {
-                    this.onStageCleared();
-                } else {
-                    this.waveLockX = stageDef.waves[this.waveIdx].lockX;
-                    this.ui.goPrompt.classList.remove('hidden');
-                    this.sound.playUi(760);
-                }
-            } else if (!this.waveActive && this.waveIdx < stageDef.waves.length) {
-                this.triggerWaveIfReady(false);
-            }
-
-            // Player death / respawn handling
-            if (this.player && this.player.state === 'DEAD' && this.player.stateTimer <= 0.1) {
-                if (this.player.lives > 1) {
-                    this.player.lives--;
-                    this.usedLives++;
-                    this.player.hp = MAX_ENERGY;
-                    this.player.state = 'GET_UP';
-                    this.player.stateTimer = 0.9;
-                    this.player.invulnTimer = 2.0;
-                    this.player.playAnim('GetUp', false, 1.8, 0.1);
-                    this.vfx.spawnHitBurst(this.player.pos.clone().add(new THREE.Vector3(0, 1.2, 0)), 0xffe066, true);
-                    this.showBanner(`HERO RISES! (${this.player.lives} LIVES LEFT)`, 1.5);
-                    this.updatePlayerHud();
-                } else {
-                    this.showEndScreen(false);
-                }
-            }
-        }
-
-        // 7. Real 3D Fleeing Mixamo Villagers (Background Village Lane), Camera, Lighting & HUD
-        this.updateVillagers(dt);
-        this.updateCamera(dt);
-        this.world.update(dt, this.camX, {
-            onLightning: () => this.sound.playThunder(),
-            onSpikeErupt: () => this.sound.playSpikeErupt(),
-        });
-        this.updateWorldHpBars();
-        this.updateBossBar();
+        p.setBowStowed(!p.bowStowed);
+        this.sound.playUi(p.bowStowed ? 260 : 380);
+        this.hud.objective(p.bowStowed ? 'Bow away. Sword only, arrows kept.' : 'Bow in hand.', 2.4);
     }
 
-    /**
-     * Checks all active erupted floor spike traps: grounded fighters & enemies stepping
-     * onto raised steel spikes get impaled! Jumping cleanly clears the spikes!
-     */
-    checkGroundSpikeTraps() {
-        const traps = this.world.spikeTraps;
-        if (!traps || traps.length === 0) return;
-        const now = performance.now();
-
-        for (const trap of traps) {
-            if (trap.state !== 'UP') continue;
-
-            // Player check (jump height >= 0.58m cleanly clears spikes!)
-            const p = this.player;
-            if (p && p.isHittable() && p.pos.y < 0.58) {
-                const last = trap.hitCooldowns.get(p) || 0;
-                if (now - last > 950 && Math.abs(p.pos.x - trap.x) < trap.halfW && Math.abs(p.pos.z - trap.z) < trap.halfD) {
-                    trap.hitCooldowns.set(p, now);
-                    const knockDir = p.pos.x >= trap.x ? 1 : -1;
-                    // Floor spikes pierce upward from beneath (cannot be front-shielded — must JUMP!)
-                    if (p.takeHit(10, knockDir, true)) {
-                        this.damageTaken += 10;
-                        this.comboCount = 0;
-                        this.ui.comboBadge.classList.add('hidden');
-                        this.sound.playHit(true);
-                        this.vfx.spawnHitBurst(new THREE.Vector3(p.pos.x, 0.75, p.pos.z), 0xff2818, true);
-                        this.spawnDamagePopup(p.pos, 'SPIKED -10! (JUMP!)', 'dmg-player');
-                        this.addCameraShake(0.24, 0.24);
-                        this.updatePlayerHud();
-                    }
-                }
-            }
-
-            // Enemies walking over active spikes get impaled too!
-            for (const e of this.enemies) {
-                if (!e.isHittable() || e.role === 'thief' || e.pos.y > 0.55) continue;
-                const last = trap.hitCooldowns.get(e) || 0;
-                if (now - last > 1100 && Math.abs(e.pos.x - trap.x) < trap.halfW && Math.abs(e.pos.z - trap.z) < trap.halfD) {
-                    trap.hitCooldowns.set(e, now);
-                    const knockDir = e.pos.x >= trap.x ? 1 : -1;
-                    const minFloor = this.getBossMinHpFloor(e);
-                    if (e.takeHit(10, knockDir, false, minFloor)) {
-                        this.vfx.spawnHitBurst(new THREE.Vector3(e.pos.x, 0.7, e.pos.z), 0xff4228, false);
-                        this.spawnDamagePopup(e.pos, 'SPIKED -10', 'dmg-enemy');
-                        if (e.state === 'DEAD') this.onEnemyKilled(e);
-                    }
-                }
-            }
-        }
+    isCloseRangeForArcher() {
+        const p = this.player;
+        if (!p || !p.isArcherHero || !p.bowReady) return true;
+        const near = (ent) => ent.isHittable() && Math.abs(ent.pos.x - p.pos.x) <= 2.75 && Math.abs(ent.pos.z - p.pos.z) <= 1.35;
+        if (this.enemies.some(near) || this.wildDogs.some(near) || this.cavalry.riders.some((r) => near(r.mark))) return true;
+        if (this.runner && this.runner.active && Math.abs(this.runner.pos.x - p.pos.x) <= 3 && Math.abs(this.runner.pos.z - p.pos.z) <= 1.6) return true;
+        return Boolean(this.caravan) && this.caravan.atDoor(p);
     }
 
-    /**
-     * Prepares the 10 DISTINCT Mixamo 3D villager variants (kids, boys, girls, young ladies,
-     * mothers, youths, townsmen & elders) in a clean uncrowded director pool.
-     * Every variant uses ONLY verified 100%-upright forward unarmed running animations
-     * (`Jogging.fbx`, `Fast_Run.fbx`, `Jog_Forward.fbx`) — ZERO tumbling/rolling, ZERO backwards running!
-     * At most 2–3 villagers appear in the background village lane at once (never crowded!).
-     */
-    async spawnVillageTownsfolk(myToken) {
-        const specs = [
-            { model: 'assets/models/Timmy.glb',        name: 'Little Boy',     tint: 0xf4ead8, scale: 0.70, speed: 3.6, anim: 'CivilianFastRun', cadence: 0.96 },
-            { model: 'assets/models/Claire.glb',       name: 'Young Lady',     tint: 0xf5e8dc, scale: 0.96, speed: 3.7, anim: 'CivilianRun',     cadence: 0.98 },
-            { model: 'assets/models/Amy.glb',          name: 'Little Girl',    tint: 0xf8e2d8, scale: 0.72, speed: 3.3, anim: 'CivilianJog',     cadence: 1.02 },
-            { model: 'assets/models/Aj.glb',           name: 'Village Boy',    tint: 0xebe0ce, scale: 0.80, speed: 3.9, anim: 'CivilianFastRun', cadence: 0.96 },
-            { model: 'assets/models/Sophie.glb',       name: 'Young Maiden',   tint: 0xf0e4e8, scale: 0.93, speed: 3.5, anim: 'CivilianJog',     cadence: 1.00 },
-            { model: 'assets/models/Remy.glb',         name: 'Village Youth',  tint: 0xe6dcc8, scale: 0.95, speed: 4.3, anim: 'CivilianFastRun', cadence: 0.98 },
-            { model: 'assets/models/Elizabeth.glb',    name: 'Noble Lady',     tint: 0xf6ebd6, scale: 0.98, speed: 3.6, anim: 'CivilianRun',     cadence: 0.96 },
-            { model: 'assets/models/Peasant_Girl.glb', name: 'Village Woman',  tint: 0xf2e4d0, scale: 1.00, speed: 3.4, anim: 'CivilianJog',     cadence: 0.98 },
-            { model: 'assets/models/Alex.glb',         name: 'Townsman',       tint: 0xe4d8c8, scale: 1.04, speed: 4.2, anim: 'CivilianFastRun', cadence: 0.95 },
-            { model: 'assets/models/Peasant_Man.glb',  name: 'Village Farmer', tint: 0xe8d8be, scale: 1.05, speed: 3.2, anim: 'CivilianRun',     cadence: 0.94 },
-        ];
-
-        this.villagerRoster = [];
-        for (let i = 0; i < specs.length; i++) {
-            const sp = specs[i];
-            const model = await loadCachedModel(sp.model);
-            if (myToken !== this.loadSeq) return;
-
-            const npc = new Fighter3D(model, this.retargeter, {
-                name: sp.name,
-                role: 'villager',
-                scale: sp.scale,
-                hp: 999,
-                speed: sp.speed,
-                runSpeed: sp.speed,
-                tint: sp.tint,
-                renderer: this.renderer,
-            });
-            npc.playAnim(sp.anim, true, sp.cadence, 0.0);
-            npc.mixer.update(i * 0.19);
-            npc.root.visible = false;
-            this.playGroup.add(npc.root);
-            this.villagerRoster.push({
-                fighter: npc,
-                speed: sp.speed,
-                anim: sp.anim,
-                cadence: sp.cadence,
-                active: false,
-                dir: -1,
-                baseZ: -4.05,
-                phase: i * 1.37,
-            });
-        }
-
-        // Start with just 2 nicely spaced villagers visible on the background village walkway!
-        this.villagerNextIdx = 0;
-        this.villagerSpawnTimer = 2.8;
-        this.launchNextVillager(6.5, -4.25, -1);
-        this.launchNextVillager(16.5, -3.86, -1);
-    }
-
-    launchNextVillager(startX = null, laneZ = null, forcedDir = null) {
-        if (!this.villagerRoster || this.villagerRoster.length === 0) return null;
-        // Pick the next inactive unique variant from the 10-villager roster
-        let chosen = null;
-        for (let tries = 0; tries < this.villagerRoster.length; tries++) {
-            const idx = (this.villagerNextIdx + tries) % this.villagerRoster.length;
-            if (!this.villagerRoster[idx].active) {
-                chosen = this.villagerRoster[idx];
-                this.villagerNextIdx = (idx + 1) % this.villagerRoster.length;
-                break;
-            }
-        }
-        if (!chosen) return null;
-
-        // Mostly fleeing left away from the invasion, occasionally a villager darting right
-        const dir = forcedDir !== null ? forcedDir : (Math.random() < 0.78 ? -1 : 1);
-        const z = laneZ !== null ? laneZ : (-4.38 + Math.random() * 0.62); // Strictly behind combat curb!
-        const x = startX !== null ? startX : (dir < 0 ? this.camX + 15.5 + Math.random() * 3.5 : this.camX - 15.5 - Math.random() * 3.5);
-
-        chosen.active = true;
-        chosen.dir = dir;
-        chosen.baseZ = z;
-        const f = chosen.fighter;
-        f.pos.set(x, 0.12, z);
-        f.root.position.set(x, 0.12, z);
-        // Face strictly forward along direction of motion (+X = +90 deg, -X = -90 deg)
-        const yaw = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-        f.facingRight = dir > 0;
-        f.currentYaw = yaw;
-        f.root.rotation.y = yaw;
-        f.root.visible = true;
-        f.playAnim(chosen.anim, true, chosen.cadence, 0.0);
-        this.villagers.push(chosen);
-        return chosen;
-    }
-
-    updateVillagers(dt) {
-        if (!this.villagerRoster || this.villagerRoster.length === 0) return;
-
-        // Keep the background village lively yet UNCROWDED: max 2–3 villagers visible at once!
-        const MAX_ACTIVE_VILLAGERS = 3;
-        if (this.villagers.length < MAX_ACTIVE_VILLAGERS) {
-            this.villagerSpawnTimer -= dt;
-            if (this.villagerSpawnTimer <= 0) {
-                // Ensure new villager doesn't overlap an existing one near the spawn edge
-                const spawned = this.launchNextVillager();
-                // Calm natural spacing between spawns (2.4s .. 4.6s)
-                this.villagerSpawnTimer = spawned ? 2.4 + Math.random() * 2.2 : 1.5;
-            }
-        }
-
-        for (let i = this.villagers.length - 1; i >= 0; i--) {
-            const v = this.villagers[i];
-            const f = v.fighter;
-
-            // Straight, upright forward running strictly on the raised background village sidewalk!
-            f.pos.x += v.dir * v.speed * dt;
-            f.root.position.set(f.pos.x, 0.12, v.baseZ);
-            const yaw = v.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-            f.currentYaw = yaw;
-            f.root.rotation.y = yaw;
-            f.mixer.update(dt);
-
-            // Cleanly retire once off-screen so the next unique variant from the 10-character roster cycles in!
-            const exitedLeft = v.dir < 0 && f.pos.x < this.camX - 17;
-            const exitedRight = v.dir > 0 && f.pos.x > this.camX + 18;
-            if (exitedLeft || exitedRight) {
-                v.active = false;
-                f.root.visible = false;
-                this.villagers.splice(i, 1);
-            }
-        }
-    }
-
-    /**
-     * Authentic EnemiesManager.java strategy:
-     * At most 2 active melee enemies flank the player (leftAttacker & rightAttacker).
-     * Closer enemies swap in automatically; extra enemies pace around waiting for an opening!
-     */
-    assignFlankingSlots() {
-        if (!this.player || this.player.state === 'DEAD') {
-            this.leftAttacker = null;
-            this.rightAttacker = null;
-            return;
-        }
-        if (this.leftAttacker && (!this.enemies.includes(this.leftAttacker) || !this.leftAttacker.isActiveCombatant())) {
-            this.leftAttacker = null;
-        }
-        if (this.rightAttacker && (!this.enemies.includes(this.rightAttacker) || !this.rightAttacker.isActiveCombatant())) {
-            this.rightAttacker = null;
-        }
-
-        const candidates = this.enemies
-            .filter((e) => e.isActiveCombatant())
-            .sort((a, b) => a.pos.distanceToSquared(this.player.pos) - b.pos.distanceToSquared(this.player.pos));
-
-        for (const e of candidates) {
-            if (e === this.leftAttacker || e === this.rightAttacker) continue;
-            const preferRight = e.pos.x >= this.player.pos.x;
-            if (preferRight && !this.rightAttacker) {
-                this.rightAttacker = e;
-                e.flankSide = 1;
-            } else if (!preferRight && !this.leftAttacker) {
-                this.leftAttacker = e;
-                e.flankSide = -1;
-            } else if (!this.rightAttacker) {
-                this.rightAttacker = e;
-                e.flankSide = 1;
-            } else if (!this.leftAttacker) {
-                this.leftAttacker = e;
-                e.flankSide = -1;
-            } else {
-                // Replace farthest attacker if this candidate is noticeably closer (EnemiesManager.java:159)
-                const dNew = e.pos.distanceToSquared(this.player.pos);
-                const dL = this.leftAttacker.pos.distanceToSquared(this.player.pos);
-                const dR = this.rightAttacker.pos.distanceToSquared(this.player.pos);
-                if (dNew + 5 < dL && dL >= dR) {
-                    this.leftAttacker = e;
-                    e.flankSide = -1;
-                } else if (dNew + 5 < dR) {
-                    this.rightAttacker = e;
-                    e.flankSide = 1;
-                }
-            }
+    walk(p, dirX, dirZ, sprint, zScale) {
+        const spd = sprint ? p.runSpeed : p.speed;
+        p.vel.x = dirX * spd;
+        p.vel.z = dirZ * spd * zScale;
+        if (p.onGround) {
+            p.state = sprint ? 'RUN' : 'WALK';
+            p.playAnim(sprint ? 'Run' : 'Walk', true, sprint ? 1.25 : 1.15, 0.10);
         }
     }
 
     updatePlayerMovement() {
         const p = this.player;
-        const locked = ['ATTACK_1', 'ATTACK_2', 'ATTACK_3', 'SPIN', 'WHIRLWIND', 'MAGIC', 'HIT', 'KNOCKDOWN', 'GET_UP', 'DEAD'].includes(p.state);
-        // Live weapon readiness for Archer Hero (Lyra): visibly holds Sword when enemies are close, Bow at range!
-        if (p.isArcherHero && !locked) {
-            p.setArcherCombatMode(this.isCloseRangeForArcher());
-        }
-        if (locked) {
-            // Allow gentle steering drift during the 3x 360° Whirlwind to carve through crowds!
-            if (p.state === 'WHIRLWIND') {
-                let dx = 0;
-                let dz = 0;
-                if (this.keys.has('ArrowLeft')) dx -= 1;
-                if (this.keys.has('ArrowRight')) dx += 1;
-                if (this.keys.has('ArrowUp')) dz -= 1;
-                if (this.keys.has('ArrowDown')) dz += 1;
-                if (dx !== 0 || dz !== 0) {
-                    const len = Math.hypot(dx, dz);
-                    p.vel.x = (dx / len) * 2.8;
-                    p.vel.z = (dz / len) * 2.1;
-                }
-            }
-            return;
-        }
-
-        // Directional Shield Block (Hold C, Shift, or HUD Block button)
-        const wantsBlock =
-            this.keys.has('KeyC') ||
-            this.keys.has('ShiftLeft') ||
-            this.keys.has('ShiftRight') ||
-            this.mouseBlockHeld;
-        if (wantsBlock && p.onGround) {
-            this.mouseMoveTarget = null;
-            this.mouseAttackTarget = null;
-            // Allow pivoting shield left/right with Arrow keys to face front threats!
-            if (this.keys.has('ArrowLeft')) p.facingRight = false;
-            else if (this.keys.has('ArrowRight')) p.facingRight = true;
-            p.setBlocking(true);
-            return;
-        } else if (p.isBlocking) {
-            p.setBlocking(false);
-        }
+        const locked = MOVE_LOCKED.includes(p.state);
+        if (p.isArcherHero && !locked) p.setArcherCombatMode(this.isCloseRangeForArcher());
 
         let mx = 0;
         let mz = 0;
@@ -2087,492 +2057,496 @@ class GoldenAxeWebGame {
         if (this.keys.has('ArrowUp')) mz -= 1;
         if (this.keys.has('ArrowDown')) mz += 1;
 
-        // Keyboard movement immediately takes priority over any pending mouse waypoint
-        if (mx !== 0 || mz !== 0) {
-            this.mouseMoveTarget = null;
-            this.mouseAttackTarget = null;
-            const len = Math.hypot(mx, mz);
-            mx /= len;
-            mz /= len;
-            const spd = this.isSprinting ? p.runSpeed : p.speed;
-            p.vel.x = mx * spd;
-            p.vel.z = mz * spd * 0.78;
-            if (mx > 0.05) p.facingRight = true;
-            else if (mx < -0.05) p.facingRight = false;
-
-            if (p.onGround) {
-                p.state = this.isSprinting ? 'RUN' : 'WALK';
-                p.playAnim(this.isSprinting ? 'Run' : 'Walk', true, this.isSprinting ? 1.25 : 1.15, 0.10);
+        if (locked) {
+            // The whirlwind can be steered through a crowd.
+            if (p.state === 'WHIRLWIND' && (mx !== 0 || mz !== 0)) {
+                const len = Math.hypot(mx, mz);
+                p.vel.x = (mx / len) * 2.8;
+                p.vel.z = (mz / len) * 2.1;
             }
             return;
         }
 
-        // Mouse Click-to-Attack Target: walk/sprint into strike range then swing!
+        const wantsBlock = this.keys.has('KeyC') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.mouseBlockHeld;
+        if (wantsBlock && p.onGround) {
+            this.mouseMoveTarget = null;
+            this.mouseAttackTarget = null;
+            if (mx < 0) p.facingRight = false;
+            else if (mx > 0) p.facingRight = true;
+            p.setBlocking(true);
+            return;
+        }
+        if (p.isBlocking) p.setBlocking(false);
+
+        if (mx !== 0 || mz !== 0) {
+            this.mouseMoveTarget = null;
+            this.mouseAttackTarget = null;
+            const len = Math.hypot(mx, mz);
+            if (mx > 0) p.facingRight = true;
+            else if (mx < 0) p.facingRight = false;
+            this.walk(p, mx / len, mz / len, this.isSprinting, 0.78);
+            return;
+        }
+
         if (this.mouseAttackTarget) {
             const target = this.mouseAttackTarget;
-            if ((!this.enemies.includes(target) && !this.wildDogs.includes(target)) || !target.isHittable()) {
+            const stillThere = (target.isDoor || target.isRider || this.enemies.includes(target) || this.wildDogs.includes(target)) && target.isHittable();
+            if (!stillThere) {
                 this.mouseAttackTarget = null;
             } else {
                 const dx = target.pos.x - p.pos.x;
                 const dz = target.pos.z - p.pos.z;
                 p.facingRight = dx >= 0;
-                const rangeX = p.isArcherHero ? 8.8 : 2.25;
+                const rangeX = target.isDoor ? 1.5 : p.bowReady ? 8.8 : 2.25;
+                if (!target.isDoor && p.state === 'RUN' && Math.abs(dx) <= 4.6 && Math.abs(dx) > 2.6 && Math.abs(dz) <= 0.8 && p.triggerDive()) {
+                    // Sprinting at a clicked enemy ends in a diving thrust.
+                    this.mouseAttackTarget = null;
+                    return;
+                }
                 if (Math.abs(dx) <= rangeX && Math.abs(dz) <= 1.05) {
                     p.vel.x = 0;
                     p.vel.z = 0;
                     this.mouseAttackTarget = null;
-                    const closeMelee = p.isArcherHero ? Math.abs(dx) <= 2.75 : true;
-                    if (p.triggerAttack(closeMelee)) {
-                        if (p.isArcherHero && !closeMelee) this.sound.playBowDraw();
-                        else this.sound.playSlash(false);
-                    }
+                    p.triggerAttack(p.isArcherHero ? Math.abs(dx) <= 2.75 : true);
                     return;
                 }
-                const flankX = target.pos.x + (dx >= 0 ? -1.65 : 1.65);
-                const toX = flankX - p.pos.x;
-                const toZ = target.pos.z - p.pos.z;
-                const dist = Math.hypot(toX, toZ);
+                const toX = target.pos.x + (dx >= 0 ? -1.65 : 1.65) - p.pos.x;
+                const dist = Math.hypot(toX, dz);
                 if (dist > 0.2) {
-                    const sprint = this.mouseSprint || dist > 4.0;
-                    const spd = sprint ? p.runSpeed : p.speed;
-                    p.vel.x = (toX / dist) * spd;
-                    p.vel.z = (toZ / dist) * spd * 0.82;
-                    if (p.onGround) {
-                        p.state = sprint ? 'RUN' : 'WALK';
-                        p.playAnim(sprint ? 'Run' : 'Walk', true, sprint ? 1.25 : 1.15, 0.10);
-                    }
+                    this.walk(p, toX / dist, dz / dist, this.mouseSprint || dist > 4.0, 0.82);
                     return;
                 }
             }
         }
 
-        // Mouse Click/Drag Ground Movement: steer smoothly to clicked destination!
         if (this.mouseMoveTarget) {
             const toX = this.mouseMoveTarget.x - p.pos.x;
             const toZ = this.mouseMoveTarget.z - p.pos.z;
             const dist = Math.hypot(toX, toZ);
             if (dist > 0.35) {
-                const spd = this.mouseSprint ? p.runSpeed : p.speed;
-                p.vel.x = (toX / dist) * spd;
-                p.vel.z = (toZ / dist) * spd * 0.82;
                 if (Math.abs(toX) > 0.08) p.facingRight = toX > 0;
-                if (p.onGround) {
-                    p.state = this.mouseSprint ? 'RUN' : 'WALK';
-                    p.playAnim(this.mouseSprint ? 'Run' : 'Walk', true, this.mouseSprint ? 1.25 : 1.15, 0.10);
-                }
+                this.walk(p, toX / dist, toZ / dist, this.mouseSprint, 0.82);
                 return;
-            } else {
-                this.mouseMoveTarget = null;
-                this.mouseSprint = false;
             }
+            this.mouseMoveTarget = null;
+            this.mouseSprint = false;
         }
 
         p.vel.x = 0;
         p.vel.z = 0;
-        if (p.onGround && p.state !== 'IDLE') {
+        if (p.onGround && p.state !== 'IDLE' && p.state !== 'BLOCK') {
             p.state = 'IDLE';
             p.playAnim('Idle', true, 1.0, 0.12);
         }
     }
 
-    updateEnemyAI(e, dt) {
-        // Fleeing Thief (Thief.java RunAway)
-        if (e.state === 'RUN_AWAY') {
-            e.vel.x = e.fleeDir * e.runSpeed;
-            e.vel.z = 0;
-            e.facingRight = e.fleeDir > 0;
-            return;
-        }
-        if (['DEAD', 'KNOCKDOWN', 'GET_UP', 'HIT', 'WINDUP', 'ARCHER_DRAW', 'ARCHER_SHOOT', 'ATTACK_1', 'ATTACK_2', 'ATTACK_3'].includes(e.state)) {
-            return;
-        }
+    /** React to the player's state machine entering a new move (sound, AI awareness). */
+    trackPlayerState() {
         const p = this.player;
-        const dx = p.pos.x - e.pos.x;
-        const dz = p.pos.z - e.pos.z;
-        e.facingRight = dx >= 0;
-
-        // =====================================================================
-        // FLAME ARCHER TACTICAL RANGED AI
-        // Stays strictly ON-SCREEN inside [camX - 5.8, camX + 5.8], fires blazing
-        // flaming arrows from mid-range, and stands her ground when rushed so the
-        // player can cleanly catch & punish her (no endless off-screen kiting!).
-        // =====================================================================
-        if (e.role === 'archer') {
-            const absDx = Math.abs(dx);
-            const absDz = Math.abs(dz);
-            const safeMinX = this.camX - 5.6;
-            const safeMaxX = this.camX + 5.6;
-
-            if (e.retreatCooldown === undefined) e.retreatCooldown = 0;
-            if (e.retreatTimer === undefined) e.retreatTimer = 0;
-            if (e.retreatCooldown > 0) e.retreatCooldown -= dt;
-
-            // If just spawned off-edge, march briskly ONTO the visible screen first!
-            if (e.pos.x < safeMinX - 0.4 || e.pos.x > safeMaxX + 0.4) {
-                const targetX = e.pos.x < safeMinX ? safeMinX + 1.2 : safeMaxX - 1.2;
-                const toX = targetX - e.pos.x;
-                e.vel.x = Math.sign(toX) * e.speed * 1.1;
-                e.vel.z = Math.sign(dz) * e.speed * 0.4;
-                e.facingRight = toX >= 0;
-                e.state = 'WALK';
-                e.playAnim('Walk', true, 1.1, 0.10);
-                return;
-            }
-
-            // Brief, catchable tactical hop back (max 0.6s, once every 4.2s, NEVER off-screen!)
-            if (e.retreatTimer > 0) {
-                e.retreatTimer -= dt;
-                const awayDir = dx >= 0 ? -1 : 1;
-                const hitWall = (awayDir < 0 && e.pos.x <= safeMinX + 0.5) || (awayDir > 0 && e.pos.x >= safeMaxX - 0.5);
-                if (hitWall) {
-                    e.retreatTimer = 0;
-                } else {
-                    e.vel.x = awayDir * (e.speed * 0.68); // Much slower than player walk/sprint so easily catchable!
-                    e.vel.z = (dz >= 0 ? -1 : 1) * e.speed * 0.35;
-                    e.facingRight = dx >= 0;
-                    e.state = 'WALK';
-                    e.playAnim('Walk', true, 0.95, 0.10);
-                    return;
-                }
-            }
-
-            // Close quarters: fight back or do ONE short step-back if cooldown ready
-            if (absDx < 2.8) {
-                const awayDir = dx >= 0 ? -1 : 1;
-                const canStepBack =
-                    e.retreatCooldown <= 0 &&
-                    ((awayDir < 0 && e.pos.x > safeMinX + 1.4) || (awayDir > 0 && e.pos.x < safeMaxX - 1.4));
-                if (canStepBack) {
-                    e.retreatTimer = 0.55;
-                    e.retreatCooldown = 4.2;
-                    return;
-                }
-                // Stand ground & strike back in melee when cornered / on cooldown!
-                if (absDx < 2.35 && absDz < 1.15 && e.attackCooldown <= 0 && p.isHittable()) {
-                    e.attackCooldown = 1.45;
-                    e.triggerEnemyWindup();
-                    return;
-                }
-                e.vel.x = 0;
-                e.vel.z = Math.abs(dz) > 0.45 ? Math.sign(dz) * e.speed * 0.55 : 0;
-                e.state = Math.abs(e.vel.z) > 0.1 ? 'WALK' : 'IDLE';
-                e.playAnim(e.state === 'WALK' ? 'Walk' : 'Idle', true, 1.0, 0.12);
-                return;
-            }
-
-            // In shooting corridor (on-screen mid-range): align Z and nock a blazing flaming arrow!
-            if (absDx >= 3.2 && absDx <= 9.8 && absDz < 0.78 && e.arrowCooldown <= 0 && p.isHittable()) {
-                e.arrowCooldown = e.eliteArrows ? 1.85 + Math.random() * 0.65 : 2.35 + Math.random() * 0.85;
-                if (e.triggerArcherDraw()) {
-                    this.sound.playBowDraw();
-                }
-                return;
-            }
-
-            // Position comfortably on-screen (~5.4m away) & line up Z-lane
-            const desiredSide = e.pos.x >= p.pos.x ? 1 : -1;
-            const idealX = Math.max(safeMinX, Math.min(safeMaxX, p.pos.x + desiredSide * 5.4));
-            const moveX = idealX - e.pos.x;
-            const moveZ = p.pos.z - e.pos.z;
-            const dist = Math.hypot(moveX, moveZ);
-            if (dist > 0.55) {
-                e.vel.x = (moveX / dist) * e.speed * 0.85;
-                e.vel.z = (moveZ / dist) * e.speed * 0.82;
-                e.state = 'WALK';
-                e.playAnim('Walk', true, 1.0, 0.12);
-            } else {
-                e.vel.set(0, 0, 0);
-                e.state = 'IDLE';
-                e.playAnim('Idle', true, 1.0, 0.12);
-            }
+        const st = p.state;
+        if (st === this.prevPlayerState) return;
+        this.prevPlayerState = st;
+        if (st === 'KICK' || st === 'KNEE' || st === 'BACKHAND' || st === 'DIVE') {
+            this.attackSerial++;
+            this.kickHit.clear();
+            this.director.onPlayerAttackStart(st === 'DIVE' ? 'jump' : 'light');
+            this.sound.at(this.panAt(p.pos.x)).playSlash(st === 'DIVE');
+            if (st === 'DIVE') this.vfx.spawnMoveRing(p.pos.x, p.pos.z, true);
             return;
         }
-
-        // Active Thief darting around the arena (Thief.java Idle/Walking)
-        if (e.role === 'thief') {
-            e.aiTimer -= dt;
-            if (e.aiTimer <= 0 || e.wanderTargetX === null) {
-                e.aiTimer = 1.0 + Math.random() * 1.1;
-                e.wanderTargetX = this.camX + (Math.random() - 0.5) * 12;
-                e.wanderTargetZ = (Math.random() - 0.5) * 5.2;
-            }
-            const tx = e.wanderTargetX - e.pos.x;
-            const tz = e.wanderTargetZ - e.pos.z;
-            const dist = Math.hypot(tx, tz);
-            if (dist > 0.5) {
-                e.vel.x = (tx / dist) * e.speed;
-                e.vel.z = (tz / dist) * e.speed * 0.78;
-                e.facingRight = e.vel.x >= 0;
-                e.state = 'RUN';
-                e.playAnim('Run', true, 1.32, 0.10);
-            } else {
-                e.vel.set(0, 0, 0);
-                e.state = 'IDLE';
-                e.playAnim('Idle', true, 1.0, 0.10);
-            }
-            return;
-        }
-
-        // Boss Signature AoE Fireball / Meteor Rain Magic!
-        // Marks a glowing danger zone around the player — RUN OUT OF THE ZONE to survive!
-        if (e.bossMagic && e.bossMagicCooldown <= 0 && this.vfx.bossMagicZones.length < 2 && Math.abs(dx) < 11.5 && p.isHittable()) {
-            const bm = e.bossMagic;
-            e.bossMagicCooldown = (bm.cooldown || 6.5) + Math.random() * 2.2;
-            e.state = 'ATTACK_1';
-            e.stateTimer = 0.72;
-            e.attackHitApplied = true;
-            e.vel.set(0, 0, 0);
-            e.facingRight = dx >= 0;
-            e.playAnim('Magic', false, 1.35, 0.08);
-            this.sound.playBossMagicCast();
-            this.showBanner(`☄ ${e.name.toUpperCase()}: ${bm.name} — RUN OUT OF THE ZONE!`, 1.85);
-            this.addCameraShake(0.28, 0.16);
-
-            // Clamp danger zone cleanly inside the walkable arena so the hero always has escape space!
-            const zoneX = Math.max(this.camX - 5.5, Math.min(this.camX + 5.5, p.pos.x));
-            const zoneZ = Math.max(ROAD_MIN_Z + 0.45, Math.min(ROAD_MAX_Z - 0.45, p.pos.z));
-            this.vfx.spawnBossMagicZone(new THREE.Vector3(zoneX, 0, zoneZ), {
-                radius: bm.radius,
-                colorHex: bm.colorHex,
-                coreHex: bm.coreHex,
-                meteorCount: bm.meteorCount,
-                damage: bm.damage,
-                telegraphSec: 1.45,
-            });
-            return;
-        }
-
-        // Death Adder's mid/long-range fire wave (Enemy.java:502)
-        if (e.hasFireball && e.fireballCooldown <= 0 && Math.abs(dx) > 4.2 && Math.abs(dz) < 1.35 && p.isHittable()) {
-            e.fireballCooldown = 3.2 + Math.random() * 1.8;
-            e.state = 'ATTACK_1';
-            e.stateTimer = 0.48;
-            e.attackHitApplied = true;
-            e.vel.set(0, 0, 0);
-            e.playAnim('Magic', false, 1.7, 0.08);
-            this.sound.playMagic('fire');
-            this.vfx.spawnFireball(e.pos, dx >= 0 ? 1 : -1, MELEE_DAMAGE);
-            return;
-        }
-
-        // Axe-Throwing Enemies (Axe Marauders, Bone Axe-Throwers, Skeleton Lord, Bad Brothers, Death Adder!)
-        if (e.canThrowAxe && e.axeCooldown <= 0 && Math.abs(dx) >= 3.3 && Math.abs(dx) <= 9.8 && Math.abs(dz) < 0.95 && p.isHittable()) {
-            e.axeCooldown = e.isBoss ? 2.6 + Math.random() * 1.1 : 3.2 + Math.random() * 1.5;
-            e.state = 'ATTACK_1';
-            e.stateTimer = 0.46;
-            e.attackHitApplied = true;
-            e.vel.set(0, 0, 0);
-            e.facingRight = dx >= 0;
-            e.playAnim('Attack3', false, 1.55, 0.07);
-            this.sound.playAxeThrow();
-            this.vfx.spawnThrownAxe(e.pos, dx >= 0 ? 1 : -1, MELEE_DAMAGE, Boolean(e.heavyAxe));
-            return;
-        }
-
-        // Knife-Throwing Enemies (Storchinaya Amazons & Lieutenant Bitter!)
-        if (e.canThrowKnife && e.knifeCooldown <= 0 && Math.abs(dx) >= 3.1 && Math.abs(dx) <= 10.2 && Math.abs(dz) < 0.90 && p.isHittable()) {
-            e.knifeCooldown = e.isBoss ? 2.4 + Math.random() * 1.1 : 3.0 + Math.random() * 1.5;
-            e.state = 'ATTACK_1';
-            e.stateTimer = 0.40;
-            e.attackHitApplied = true;
-            e.vel.set(0, 0, 0);
-            e.facingRight = dx >= 0;
-            e.playAnim('Attack1', false, 1.65, 0.06);
-            this.sound.playKnifeThrow();
-            this.vfx.spawnThrownKnife(e.pos, dx >= 0 ? 1 : -1, 6, e.knifeColor);
-            return;
-        }
-
-        // Non-assigned extra enemies pace/circle around waiting for an opening (Enemy.java:240 updateRandomWalk)
-        const isAssigned = e === this.leftAttacker || e === this.rightAttacker;
-        if (!isAssigned) {
-            e.aiTimer -= dt;
-            if (e.aiTimer <= 0 || e.wanderTargetX === null) {
-                e.aiTimer = 1.1 + Math.random() * 1.2;
-                const offsetSide = e.pos.x >= p.pos.x ? 1 : -1;
-                e.wanderTargetX = p.pos.x + offsetSide * (4.2 + Math.random() * 2.2);
-                e.wanderTargetZ = (Math.random() - 0.5) * 4.8;
-            }
-            const tx = e.wanderTargetX - e.pos.x;
-            const tz = e.wanderTargetZ - e.pos.z;
-            const dist = Math.hypot(tx, tz);
-            if (dist > 0.6) {
-                e.vel.x = (tx / dist) * e.speed * 0.85;
-                e.vel.z = (tz / dist) * e.speed * 0.68;
-                e.state = 'WALK';
-                e.playAnim('Walk', true, 0.95, 0.14);
-            } else {
-                e.vel.set(0, 0, 0);
-                e.state = 'IDLE';
-                e.playAnim('Idle', true, 1.0, 0.14);
-            }
-            return;
-        }
-
-        // Assigned left/right flanker: approach, occasionally sprint-charge, and strike by original attackFreq!
-        const idealDist = e.isBoss || e.role === 'mini_boss' ? 2.15 : 1.75;
-        const slotX = p.pos.x + e.flankSide * idealDist;
-        const slotZ = p.pos.z + (e.flankSide > 0 ? 0.12 : -0.12);
-        const toX = slotX - e.pos.x;
-        const toZ = slotZ - e.pos.z;
-        const slotDist = Math.hypot(toX, toZ);
-        const playerDistX = Math.abs(dx);
-        const playerDistZ = Math.abs(dz);
-
-        // Occasional sprint-charge from distance (Enemy.java:365-376)
-        if (!e.charging && playerDistX > 4.6 && playerDistZ < 1.2 && Math.random() < dt * (0.25 + e.attackFreq * 0.04)) {
-            e.charging = true;
-            e.chargeTimer = 1.1;
-        }
-        if (e.charging) {
-            e.chargeTimer -= dt;
-            if (e.chargeTimer <= 0 || playerDistX <= idealDist + 0.5) {
-                e.charging = false;
-                if (playerDistX <= idealDist + 0.7 && playerDistZ <= 1.1 && p.isHittable()) {
-                    e.attackCooldown = Math.max(0.55, 2.05 - e.attackFreq * 0.13);
-                    e.triggerEnemyWindup();
-                    return;
-                }
-            } else {
-                e.vel.x = Math.sign(dx) * e.runSpeed;
-                e.vel.z = Math.sign(dz) * e.speed * 0.45;
-                e.state = 'RUN';
-                e.playAnim('Run', true, 1.25, 0.08);
-                return;
-            }
-        }
-
-        if (playerDistX <= idealDist + 0.55 && playerDistZ <= 1.05 && e.attackCooldown <= 0 && p.isHittable()) {
-            // Cooldown mirrors original *_attack_frequency (2 -> ~1.8s, 6 -> ~1.1s, 10 -> ~0.72s, 12 -> ~0.55s)
-            const baseCd = Math.max(0.48, 2.05 - e.attackFreq * 0.13);
-            e.attackCooldown = baseCd + Math.random() * 0.35;
-            e.triggerEnemyWindup();
-            return;
-        }
-
-        if (slotDist > 0.42) {
-            e.vel.x = (toX / slotDist) * e.speed;
-            e.vel.z = (toZ / slotDist) * e.speed * 0.78;
-            e.state = 'WALK';
-            e.playAnim('Walk', true, Math.max(0.9, e.speed / 2.4), 0.12);
+        if (!ATTACK_STATES.includes(st)) return;
+        this.attackSerial++;
+        const bow = p.isArcherHero && !p.archerMeleeMode;
+        if (st === 'SPIN') {
+            this.director.onPlayerAttackStart('spin');
+            if (bow) this.sound.playBowDraw(); else this.sound.at(this.panAt(p.pos.x)).playSlash(true);
+        } else if (st === 'WHIRLWIND') {
+            this.director.onPlayerAttackStart('whirlwind');
         } else {
-            e.vel.x = 0;
-            e.vel.z = 0;
-            e.state = 'IDLE';
-            e.playAnim('Idle', true, 1.0, 0.12);
+            this.director.onPlayerAttackStart(p.onGround ? 'light' : 'jump');
+            if (bow) this.sound.playBowDraw(); else this.sound.at(this.panAt(p.pos.x)).playSlash(st === 'ATTACK_3');
+        }
+    }
+
+    artLevel() {
+        return Math.min(ART_LEVELS, Math.floor(this.valor / VALOR_MAX));
+    }
+
+    addValor(amount) {
+        if (amount <= 0 || this.valor >= VALOR_CAP) return;
+        const before = this.artLevel();
+        this.valor = Math.min(VALOR_CAP, this.valor + amount);
+        const level = this.artLevel();
+        if (level > before && this.player) {
+            this.sound.playUi(780 + level * 90);
+            this.pop(this.player.pos, level > 1 ? `${HERO_POWER_NAME} ×${level}` : `${HERO_POWER_NAME} ready`, 'valor', 2.5);
+        }
+    }
+
+    addCombo() {
+        this.comboCount++;
+        this.comboDecayTimer = 2.6;
+        if (this.comboCount > this.bestCombo) this.bestCombo = this.comboCount;
+    }
+
+    pop(pos, text, cls, y = 2.1) {
+        this.hud.popup(pos, text, cls, this.camera, y);
+    }
+
+    /**
+     * Spend one unit of the hero's power (HERO_POWER_NAME). The blow is modest; what matters is that every enemy
+     * in sight is thrown to the ground, which buys room to plan the next attack.
+     * Units cannot be chained back to back, and a boss that has just been floored
+     * braces against the next cast.
+     */
+    castArt() {
+        const p = this.player;
+        const hero = this.hero;
+        if (!p || this.mode !== 'PLAYING') return;
+        if (this.artLevel() < 1 || this.artCooldown > 0) {
+            this.sound.playUi(210);
+            return;
+        }
+        if (!p.triggerMagic()) return;
+
+        this.valor -= VALOR_MAX;
+        this.artCooldown = ART_LOCKOUT;
+        const form = hero.artElement;
+        this.sound.playMagic(form);
+        this.voice.trigger(hero, 'magic', { enemiesLeft: this.enemies.length, priority: true });
+        if (this.caravan) this.caravan.startle();
+        this.cavalry.startle();
+        this.hud.banner(hero.artName, { style: 'small', dur: 1.4 });
+        this.addCameraShake(0.7, 0.3);
+        this.pipeline.addFlash(0.3);
+
+        // Each target is struck when its bolt, fireball, boulder or whirlwind actually arrives.
+        const strikes = [];
+        const add = (kind, target) => {
+            const dx = Math.abs(target.pos.x - p.pos.x);
+            if (dx > ART_REACH) return;
+            const delay = form === 'whirlwind' ? Math.max(0.08, (dx - 0.4) / 11) : Math.min(1.0, 0.38 + strikes.length * 0.07);
+            strikes.push({ kind, target, t: delay, pos: target.pos.clone().setY(0) });
+        };
+        for (const e of this.enemies) if (e.isAlive()) add('enemy', e);
+        for (const d of this.wildDogs) if (d.alive) add('dog', d);
+        for (const b of this.skyBirds) if (b.alive) add('bird', b);
+        this.artStrikes.push(...strikes);
+        this.vfx.spawnArt(form, p.pos, strikes.map((st) => ({ pos: st.pos, delay: st.t })), 2, ART_REACH);
+        const longest = strikes.reduce((m, st) => Math.max(m, st.t), 0.5);
+        this.magicFreezeTimer = Math.min(1.5, longest + 0.3);
+    }
+
+    updateArtStrikes(dt) {
+        if (this.artCooldown > 0) this.artCooldown -= dt;
+        if (!this.artStrikes.length) return;
+        const p = this.player;
+        const hero = this.hero;
+        for (let i = this.artStrikes.length - 1; i >= 0; i--) {
+            const st = this.artStrikes[i];
+            st.t -= dt;
+            if (st.t > 0) continue;
+            this.artStrikes.splice(i, 1);
+            const t = st.target;
+            const base = hero.artDamage * ART_UNIT_POWER;
+            const dir = t.pos.x >= p.pos.x ? 1 : -1;
+            if (st.kind === 'bird') {
+                if (t.alive && t.takeHit(Math.round(base))) {
+                    this.vfx.spawnHitBurst(t.pos, 0xff9a24, true);
+                    if (!t.alive) this.onSkyBirdKilled(t);
+                }
+                continue;
+            }
+            if (st.kind === 'dog') {
+                if (t.isHittable() && t.takeDamage(Math.round(base), dir, true)) this.onWildDogKilled(t);
+                continue;
+            }
+            // A boss in the middle of its phase-change roar is out of reach, magic included.
+            if (!t.isAlive() || t.state === 'ROAR') continue;
+            const dmg = Math.round(base * (t.isBoss ? 0.55 : t.role === 'mini_boss' ? 0.8 : 1));
+            if (t.mount) {
+                // A man in the saddle is thrown out of it, which is blow enough.
+                this.cavalry.unhorse(t.mount, dir, dmg);
+                continue;
+            }
+            t.invulnTimer = 0;
+            t.superArmor = false;
+            if (t.state === 'KNOCKDOWN' || t.state === 'GET_UP') t.state = 'HIT';
+            // Everyone is thrown to the ground. A boss floored by magic in the last few
+            // seconds has braced for it and is only staggered.
+            const braced = t.isBoss && this.campaignTime < (t.magicBracedUntil || 0);
+            if (!braced) {
+                t.consecutiveLightHits = 99;
+                if (t.isBoss) t.magicBracedUntil = this.campaignTime + 9;
+            }
+            if (!t.takeHit(dmg, dir, true)) continue;
+            this.pop(t.pos, `-${dmg}`, 'valor', t.barHeight);
+            this.score += dmg * 3;
+            this.sound.at(this.panAt(t.pos.x)).playHit(true);
+            this.director.onEnemyHit(t, true);
+            if (hero.artElement === 'whirlwind' && t.state !== 'DEAD' && !t.isBoss) {
+                // The whirlwind carries its victims up and away before dropping them.
+                t.onGround = false;
+                t.vel.y = 8.5;
+                t.vel.x = dir * 5;
+            }
+            if (t.state === 'DEAD') this.onEnemyKilled(t);
+        }
+    }
+
+    /** One enemy struck by a melee blow; returns true if it took damage. */
+    strikeEnemy(e, dmg, knockDir, heavy, color) {
+        if (!heavy && e.isGuardingAgainst(knockDir)) {
+            if (e._deflectSerial !== this.attackSerial) {
+                e._deflectSerial = this.attackSerial;
+                const at = e.pos.clone().add(v3(-knockDir * 0.6, 1.35, 0.25));
+                this.vfx.spawnHitBurst(at, 0xfff0b0, false);
+                this.sound.playShieldBlock();
+                this.pop(e.pos, 'Guarded', 'note', e.barHeight);
+                e.vel.x = knockDir * 1.6;
+            }
+            return false;
+        }
+        if (!e.takeHit(dmg, knockDir, heavy)) return false;
+        this.vfx.spawnHitBurst(e.pos.clone().add(v3(0, 1.35, 0.25)), color, heavy);
+        this.pop(e.pos, `-${dmg}`, heavy ? 'heavy' : 'hit', e.barHeight);
+        this.score += heavy ? 30 : 20;
+        this.addCombo();
+        this.addValor(dmg * 0.2);
+        this.director.onEnemyHit(e, heavy);
+        if (e.state === 'DEAD') this.onEnemyKilled(e);
+        return true;
+    }
+
+    strikeDog(dog, dmg, knockDir, heavy) {
+        const killed = dog.takeDamage(dmg, knockDir, heavy);
+        this.vfx.spawnHitBurst(dog.pos.clone().setY(0.7), heavy ? 0xff9430 : 0xffe07a, heavy);
+        this.pop(dog.pos, `-${dmg}`, heavy ? 'heavy' : 'hit', 1.3);
+        this.addCombo();
+        this.addValor(dmg * 0.2);
+        if (killed) this.onWildDogKilled(dog);
+    }
+
+    /** A melee blow that may reach the lock of the wagon being fought over. */
+    strikeWagon(reachX, reachZ, allAround, heavy) {
+        return Boolean(this.caravan) && this.caravan.strike(reachX, reachZ, allAround, heavy);
+    }
+
+    /** Any player blow that reaches the scavenger shakes one item loose. */
+    strikeRunner(reachX, reachZ, allAround) {
+        const r = this.runner;
+        const p = this.player;
+        if (!r || !r.active || r.hitSerial === this.attackSerial) return false;
+        const dx = r.pos.x - p.pos.x;
+        const dz = Math.abs(r.pos.z - p.pos.z);
+        const inFront = allAround || (p.facingRight ? dx > -0.8 && dx < reachX + 0.3 : dx < 0.8 && dx > -(reachX + 0.3));
+        if (!inFront || Math.abs(dx) > reachX + 0.3 || dz > reachZ + 0.3) return false;
+        const drop = r.hit(dx >= 0 ? 1 : -1);
+        if (!drop) return false;
+        r.hitSerial = this.attackSerial;
+        // The drop lands clear of the hero so it is seen before it is picked up.
+        const { min, max } = this.arena();
+        const at = v3(clamp(r.pos.x + (dx >= 0 ? 2.6 : -2.6), min + 0.5, max - 0.5), 0, r.pos.z);
+        this.vfx.spawnPickup(drop, at);
+        this.vfx.spawnHitBurst(v3(r.pos.x, 0.8, r.pos.z + 0.2), 0x8fdcff, false);
+        this.pop(r.pos, drop === 'valor' ? `${HERO_POWER_NAME} flask` : 'Provisions', 'note', 1.6);
+        this.score += 100;
+        return true;
+    }
+
+    updateRunner(dt) {
+        const r = this.runner;
+        if (!r) return;
+        if (r.active) {
+            r.update(dt, this.camX);
+            const terrain = this.world.terrain;
+            if (terrain) {
+                // The scavenger knows the ground: it scrambles over rock and hops the ravines.
+                const pit = terrain.pitAt(r.pos.x);
+                const want = pit
+                    ? Math.max(terrain.surface(pit.x0 - 0.05), terrain.surface(pit.x1 + 0.05)) + 1.1 * Math.sin(Math.PI * (r.pos.x - pit.x0) / (pit.x1 - pit.x0))
+                    : terrain.surface(r.pos.x, r.pos.z);
+                this.runnerY = (this.runnerY ?? 0) + (want - (this.runnerY ?? 0)) * Math.min(1, dt * 16);
+                r.pos.y = this.runnerY;
+                r.root.position.y = this.runnerY;
+            }
+            return;
+        }
+        // Shows up between the opening fight and the boss, never while magic is in the air.
+        if (this.runnersLeft <= 0 || this.waveIdx < 1 || this.bossEnemy || this.spoils || this.magicFreezeTimer > 0 || (this.caravan && this.caravan.rolling)) return;
+        this.runnerTimer -= dt;
+        if (this.runnerTimer > 0) return;
+        this.runnersLeft--;
+        this.runnerTimer = 22 + Math.random() * 14;
+        const side = Math.random() < 0.5 ? 1 : -1;
+        const z = (Math.random() * 2 - 1) * 1.6;
+        // Two health pills each: they are the only healing in the game. The last in the list is knocked loose first.
+        const carried = Math.random() < 0.5 ? ['valor', 'health_pill', 'valor', 'health_pill'] : ['valor', 'health_pill', 'health_pill', 'valor'];
+        if (this.stageIdx >= 3) carried.unshift('valor');
+        r.spawn(this.camX + side * 10.6, z, -side, carried);
+        this.sound.playUi(940);
+        if (!this.runnerSeen) {
+            this.runnerSeen = true;
+            this.hud.objective('A scavenger with stolen flasks. Strike or kick it before it gets away.', 5);
+        }
+    }
+
+    checkPlayerKickHits() {
+        const p = this.player;
+        if (!p.kickActive()) return;
+        const flying = p.state === 'DIVE';
+        const knee = p.state === 'KNEE';
+        const dir = p.facingRight ? 1 : -1;
+        const reach = flying ? 2.5 : knee ? 1.8 : 2.1;   // the dive leads with the blade; the knee is body to body
+        const reachZ = flying ? 1.25 : knee ? 1.0 : 1.1;
+        const dmg = Math.round((flying ? 15 : knee ? 11 : 7) * p.power);
+        const inPath = (pos) => {
+            const dx = (pos.x - p.pos.x) * dir;
+            return dx > -0.5 && dx < reach && Math.abs(pos.z - p.pos.z) <= reachZ;
+        };
+        let landed = false;
+        for (const e of this.enemies) {
+            if (this.kickHit.has(e) || !e.isHittable() || !inPath(e.pos)) continue;
+            this.kickHit.add(e);
+            if (flying) {
+                // The diving thrust floors anything short of a boss, and keeps going.
+                if (!e.isBoss) e.consecutiveLightHits = 99;
+                if (this.strikeEnemy(e, dmg, dir, true, 0xffc060)) landed = true;
+            } else if (e.state === 'GUARD') {
+                // A kick or a knee is the answer to a raised guard.
+                e.state = 'HIT';
+                e.stateTimer = 0.8;
+                e.vel.x = dir * (knee ? 1.6 : 5);
+                e.playAnim('Hit', false, 1.1, 0.05);
+                this.vfx.spawnHitBurst(e.pos.clone().add(v3(0, 1.1, 0.25)), 0xfff0b0, true);
+                this.pop(e.pos, 'Guard broken', 'note', e.barHeight);
+                this.addValor(4);
+                this.director.onEnemyHit(e, false);
+                landed = true;
+            } else if (this.strikeEnemy(e, dmg, dir, false, 0xffe07a)) {
+                if (e.state === 'HIT' && knee) {
+                    // Winded: doubled over where it stands, still there for the next blow.
+                    e.vel.x = dir * 1.2;
+                    e.stateTimer = 0.62;
+                } else if (e.state === 'HIT') {
+                    e.vel.x = dir * 8.5; // shoved clear
+                }
+                landed = true;
+            }
+        }
+        for (const dog of this.wildDogs) {
+            if (this.kickHit.has(dog) || !dog.isHittable() || !inPath(dog.pos)) continue;
+            this.kickHit.add(dog);
+            this.strikeDog(dog, dmg, dir, flying);
+            landed = true;
+        }
+        if (this.strikeRunner(reach, reachZ, false)) landed = true;
+        this.cavalry.strike(reach, reachZ, false, false, dmg);
+        if (!this.kickHit.size && this.strikeWagon(reach, reachZ, false, flying)) landed = true;
+        if (landed) {
+            this.sound.at(this.panAt(p.pos.x + dir * 1.2)).playHit(flying);
+            this.hitStopTimer = flying ? 0.055 : knee ? 0.045 : 0.03;
+            this.addCameraShake(flying ? 0.2 : knee ? 0.14 : 0.1, flying ? 0.2 : knee ? 0.12 : 0.08);
         }
     }
 
     /**
-     * Checks whether any living enemy or wild dog is within close-quarters melee distance
-     * so Lyra Flamebow automatically draws her Elven Sword up close and shoots Arrows at range!
+     * The backhand cut. Wide across the lanes, and it does not stop at the front: the blade
+     * comes on round, a beat later, to whoever is close behind the hero.
      */
-    isCloseRangeForArcher() {
+    checkPlayerBackhandHits() {
         const p = this.player;
-        if (!p || !p.isArcherHero) return true;
-        // When airborne with Sky Firehawks overhead and no close ground foe, prefer shooting sky arrows!
+        const sides = p.backhandSides();
+        if (!sides) return;
+        const dir = p.facingRight ? 1 : -1;
+        if (!p.slashSpawned) {
+            p.slashSpawned = true;
+            this.vfx.spawnSlashArc(p.pos, p.facingRight, 'backhand', new THREE.Color(this.hero.accentColor).getHex());
+        }
+        const front = 2.7;
+        const rear = 2.5;       // measured from a hero who has stepped forward into the cut
+        const reachZ = 1.75;
+        const dmg = Math.round(10 * p.power);
+        const inCut = (pos, pad = 0) => {
+            if (Math.abs(pos.z - p.pos.z) > reachZ + pad) return false;
+            const ahead = (pos.x - p.pos.x) * dir;
+            return ahead >= 0 ? (sides & 1) !== 0 && ahead < front + pad : (sides & 2) !== 0 && ahead > -(rear + pad);
+        };
+        let landed = false;
         for (const e of this.enemies) {
-            if (!e.isHittable()) continue;
-            const dx = e.pos.x - p.pos.x;
-            const dz = Math.abs(e.pos.z - p.pos.z);
-            if (Math.abs(dx) <= 2.75 && dz <= 1.35) return true;
+            if (this.kickHit.has(e) || !e.isHittable() || !inCut(e.pos)) continue;
+            this.kickHit.add(e);
+            if (this.strikeEnemy(e, dmg, e.pos.x >= p.pos.x ? 1 : -1, false, 0xffe07a)) landed = true;
         }
         for (const dog of this.wildDogs) {
-            if (!dog.isHittable()) continue;
-            const dx = dog.pos.x - p.pos.x;
-            const dz = Math.abs(dog.pos.z - p.pos.z);
-            if (Math.abs(dx) <= 2.75 && dz <= 1.35) return true;
+            if (this.kickHit.has(dog) || !dog.isHittable() || !inCut(dog.pos, 0.25)) continue;
+            this.kickHit.add(dog);
+            this.strikeDog(dog, dmg, dog.pos.x >= p.pos.x ? 1 : -1, false);
+            landed = true;
         }
-        return false;
+        this.cavalry.strike(front, reachZ, sides === 3, false, dmg);
+        if (sides & 1) {
+            if (!this.kickHit.size && this.strikeWagon(front, reachZ, false, false)) landed = true;
+            if (this.strikeRunner(front, reachZ, false)) landed = true;
+        }
+        if (landed) {
+            this.sound.at(this.panAt(p.pos.x)).playHit(false);
+            this.hitStopTimer = 0.035;
+            this.addCameraShake(0.1, 0.08);
+            this.voice.trigger(this.hero, 'hit', { combo: this.comboCount, enemiesLeft: this.enemies.length });
+        }
     }
 
     checkPlayerAttackHits() {
         const p = this.player;
         if (!p.isInActiveAttackWindow()) return;
+        const hero = this.hero;
+        const accent = new THREE.Color(hero.accentColor).getHex();
+        const power = p.power;
 
-        const heroDef = HEROES[this.selectedHeroIdx];
-        const isWhirlwind = p.state === 'WHIRLWIND';
-
-        // Special handling for the natural 4th-hit 3× 360° Whirlwind Blade / Arrow Cyclone!
-        if (isWhirlwind) {
+        if (p.state === 'WHIRLWIND') {
             const rev = p.whirlwindRevPending;
             p.whirlwindRevPending = -1;
-            const isFinalSpin = rev === 2;
-            const accentHex = new THREE.Color(heroDef.accentColor).getHex();
+            this.attackSerial++;
+            const final = rev === 2;
+            const dmg = Math.round((final ? 14 : 8) * power);
 
-            if (p.isArcherHero) {
+            // The archer's blast: shafts fly out all round her with every turn. These cost her nothing,
+            // bow in hand or put away; only an empty quiver leaves the turn to the sword alone.
+            if (p.isArcherHero && p.arrows > 0) {
                 this.sound.playArrowRelease();
-                // Fire 4 radial blazing starlight arrows on every 360° spin revolution!
                 for (const [ax, az] of [[1, 0], [-1, 0], [0.85, 0.52], [-0.85, -0.52]]) {
-                    this.vfx.spawnHeroArrow(p.pos, ax, az, { damage: isFinalSpin ? 12 : 9, heavy: isFinalSpin });
+                    this.vfx.spawnHeroArrow(p.pos, ax, az, { damage: final ? 12 : 9, heavy: final });
                 }
             } else {
                 this.sound.playSlash(true);
             }
-            this.vfx.spawnSlashArc(p.pos, p.facingRight, 'spin', isFinalSpin ? 0xffe066 : accentHex);
-            if (rev === 0) {
-                this.spawnDamagePopup(p.pos, p.isArcherHero ? '🏹 360° ARROW CYCLONE!' : '⚔ 360° WHIRLWIND!', 'dmg-crit');
-                this.voice.trigger(heroDef, 'whirlwind', { combo: this.comboCount, enemiesLeft: this.enemies.length, priority: true });
-            }
+            this.vfx.spawnSlashArc(p.pos, p.facingRight, 'spin', final ? 0xffe066 : accent);
+            if (rev === 0) this.voice.trigger(hero, 'whirlwind', { combo: this.comboCount, enemiesLeft: this.enemies.length, priority: true });
 
-            const dmg = isFinalSpin ? 12 : MELEE_DAMAGE;
             const radius = 3.55;
-            let landedAny = false;
-
+            let landed = false;
             for (const e of this.enemies) {
                 if (!e.isHittable()) continue;
                 const dx = e.pos.x - p.pos.x;
-                const dz = e.pos.z - p.pos.z;
-                const dist = Math.hypot(dx, dz);
-                if (dist <= radius) {
-                    // Radial outward knockback away from the spinning hero in all 360°!
-                    const knockDir = dx >= 0 ? 1 : -1;
-                    const minFloor = this.getBossMinHpFloor(e);
-                    if (e.takeHit(dmg, knockDir, isFinalSpin, minFloor)) {
-                        landedAny = true;
-                        const hitPos = e.pos.clone().add(new THREE.Vector3(0, 1.35, 0.25));
-                        this.vfx.spawnHitBurst(hitPos, isFinalSpin ? 0xff7b18 : 0xffe07a, isFinalSpin);
-
-                        if (e.role === 'thief') {
-                            this.vfx.spawnPickup(e.drop || 'potion', e.pos);
-                            this.spawnDamagePopup(e.pos, e.drop === 'food' ? 'FOOD!' : 'POTION!', 'dmg-magic');
-                            this.score += 100;
-                        } else {
-                            const guarded = minFloor > 0 && e.hp === minFloor;
-                            const label = guarded ? 'GUARDS FIRST!' : isFinalSpin ? `CYCLONE -${dmg}!` : `-${dmg}`;
-                            this.spawnDamagePopup(e.pos, label, isFinalSpin ? 'dmg-crit' : 'dmg-enemy');
-                            this.score += isFinalSpin ? 60 : 25;
-                            this.comboCount++;
-                            this.comboDecayTimer = 2.8;
-                            if (this.comboCount >= 2) {
-                                this.ui.comboBadge.textContent = `${this.comboCount} HIT COMBO!`;
-                                this.ui.comboBadge.classList.remove('hidden');
-                            }
-                            if (e.state === 'DEAD') this.onEnemyKilled(e);
-                        }
-                    }
-                }
+                if (Math.hypot(dx, e.pos.z - p.pos.z) > radius) continue;
+                if (this.strikeEnemy(e, dmg, dx >= 0 ? 1 : -1, final, final ? 0xff7b18 : 0xffe07a)) landed = true;
             }
-
             for (const dog of this.wildDogs) {
                 if (!dog.isHittable()) continue;
-                const ddx = dog.pos.x - p.pos.x;
-                const ddz = dog.pos.z - p.pos.z;
-                if (Math.hypot(ddx, ddz) <= radius) {
-                    const knockDir = ddx >= 0 ? 1 : -1;
-                    const killed = dog.takeDamage(dmg, knockDir, isFinalSpin);
-                    landedAny = true;
-                    this.vfx.spawnHitBurst(dog.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), 0xffe07a, isFinalSpin);
-                    this.spawnDamagePopup(dog.pos, killed ? '🐺 HOUND SLAIN!' : `-${dmg}`, isFinalSpin ? 'dmg-crit' : 'dmg-enemy');
-                    if (killed) this.onWildDogKilled(dog);
-                }
+                const dx = dog.pos.x - p.pos.x;
+                if (Math.hypot(dx, dog.pos.z - p.pos.z) > radius) continue;
+                this.strikeDog(dog, dmg, dx >= 0 ? 1 : -1, final);
+                landed = true;
             }
-
-            if (landedAny) {
-                this.sound.playHit(isFinalSpin);
-                this.hitStopTimer = isFinalSpin ? 0.065 : 0.025;
-                this.addCameraShake(isFinalSpin ? 0.28 : 0.12, isFinalSpin ? 0.28 : 0.10);
-                this.updatePlayerHud();
+            this.cavalry.strike(radius - 0.5, radius - 0.9, true, false, dmg);
+            // Three turns of the blade, but one blow at a lock, and only if it meets nobody on the way round.
+            if (final && !landed && this.strikeWagon(radius - 0.5, radius - 0.9, true, true)) landed = true;
+            if (this.strikeRunner(radius - 0.4, radius - 0.9, true)) landed = true;
+            if (landed) {
+                this.sound.playHit(final);
+                this.hitStopTimer = final ? 0.065 : 0.025;
+                this.addCameraShake(final ? 0.28 : 0.12, final ? 0.26 : 0.10);
             }
             return;
         }
@@ -2580,152 +2554,299 @@ class GoldenAxeWebGame {
         if (!p.slashSpawned) {
             p.slashSpawned = true;
             if (p.isArcherHero && !p.archerMeleeMode) {
-                // Playable Archer Champion (Lyra Flamebow) at LONG RANGE: loose gleaming piercing arrows straight from her bow hand!
+                // At range the archer looses arrows; the arrows do the damage.
                 p.attackHitApplied = true;
+                // The sweep's pair of shafts is free, like the whirlwind's volleys; every other shot takes an arrow.
+                if (p.state === 'SPIN' ? p.arrows <= 0 : !this.spendHeroArrow(p)) return;
                 this.sound.playArrowRelease();
                 const dirX = p.facingRight ? 1 : -1;
-                const bowOrigin = p.getArrowLaunchPoint();
+                const origin = p.getArrowLaunchPoint();
+                const arrow = (dx, dz, damage, heavy, vy) => this.vfx.spawnHeroArrow(origin, dx, dz, { damage: Math.round(damage * power), heavy, vy, exactOrigin: true, jumped: !p.onGround });
                 if (p.state === 'SPIN') {
-                    // 360° Spin Volley: twin arrows flying left & right!
-                    this.vfx.spawnHeroArrow(bowOrigin, 1, 0, { damage: 10, heavy: true, exactOrigin: true });
-                    this.vfx.spawnHeroArrow(bowOrigin, -1, 0, { damage: 10, heavy: true, exactOrigin: true });
+                    arrow(1, 0, 10, true);
+                    arrow(-1, 0, 10, true);
                     this.vfx.spawnSlashArc(p.pos, p.facingRight, 'spin', 0x38ff9c);
                 } else if (!p.onGround) {
-                    // Jump-Shot: fires angled toward airborne Sky Firehawks (or crisp forward aerial arrow!)
-                    const nearBird = this.skyBirds.find((b) => b.alive && Math.abs(b.pos.x - p.pos.x) < 11);
-                    const vy = nearBird ? Math.max(0.5, (nearBird.pos.y - bowOrigin.y) * 2.2) : 0.4;
-                    this.vfx.spawnHeroArrow(bowOrigin, dirX, 0, { damage: 11, heavy: true, vy, exactOrigin: true });
+                    const bird = this.skyBirds.find((b) => b.alive && Math.abs(b.pos.x - p.pos.x) < 11);
+                    // From a jump a rider is in her sights, or the man on a wagon's bench.
+                    const seat = bird ? null : this.cavalry.arrowMark(origin, dirX, 20.5) || (this.caravan ? this.caravan.driverMark() : null);
+                    const ahead = seat ? (seat.x - origin.x) * dirX : 0;
+                    if (ahead > 0.6 && ahead < 12) {
+                        const across = (seat.z - origin.z) / ahead;
+                        arrow(dirX, across, 11, true, ((seat.y - origin.y) * 20.5) / (ahead * Math.hypot(1, across)));
+                    } else arrow(dirX, 0, 11, true, bird ? Math.max(0.5, (bird.pos.y - origin.y) * 2.2) : 0.4);
                 } else {
-                    const isFinisher = p.state === 'ATTACK_3' && !p.comboQueued;
-                    const dmg = isFinisher ? 12 : p.state === 'ATTACK_2' ? 9 : MELEE_DAMAGE;
-                    this.vfx.spawnHeroArrow(bowOrigin, dirX, 0, { damage: dmg, heavy: isFinisher, exactOrigin: true });
-                    if (isFinisher) {
-                        // 3rd-shot rapid fan adds a slight angled twin arrow!
-                        this.vfx.spawnHeroArrow(bowOrigin, dirX, 0.24, { damage: 9, heavy: false, exactOrigin: true });
-                        this.vfx.spawnHeroArrow(bowOrigin, dirX, -0.24, { damage: 9, heavy: false, exactOrigin: true });
+                    const finisher = p.state === 'ATTACK_3' && !p.comboQueued;
+                    arrow(dirX, 0, finisher ? 12 : p.state === 'ATTACK_2' ? 9 : 8, finisher);
+                    if (finisher) {
+                        arrow(dirX, 0.24, 9, false);
+                        arrow(dirX, -0.24, 9, false);
                     }
                 }
                 return;
             }
             const type = p.state === 'SPIN' ? 'spin' : p.state === 'ATTACK_3' ? 'attack3' : p.state === 'ATTACK_2' ? 'attack2' : 'attack1';
-            const col = p.state === 'SPIN' || p.state === 'ATTACK_3' || p.isArcherHero ? new THREE.Color(heroDef.accentColor).getHex() : 0x8be4ff;
+            const col = p.state === 'SPIN' || p.state === 'ATTACK_3' ? accent : 0xcfe9ff;
             this.vfx.spawnSlashArc(p.pos, p.facingRight, type, col);
         }
 
-        const isSpin = p.state === 'SPIN';
-        // If the 4th-hit Whirlwind is queued during Attack 3, keep foes staggered so all 3 spins connect!
-        const isHeavy = (p.state === 'ATTACK_3' && !p.comboQueued) || isSpin || !p.onGround;
-        const reachX = isSpin ? 2.95 : p.state === 'ATTACK_3' ? 2.75 : 2.45;
-        const reachZ = isSpin ? 2.15 : 1.30;
-        const dmg = MELEE_DAMAGE; // Exact original collider ATTACK 8!
+        const spin = p.state === 'SPIN';
+        const air = !p.onGround;
+        // While a whirlwind is queued the finisher only staggers, so all three spins connect.
+        const heavy = (p.state === 'ATTACK_3' && !p.comboQueued) || spin || air;
+        const reachX = spin ? 2.95 : p.state === 'ATTACK_3' ? 2.75 : 2.45;
+        const reachZ = spin ? 2.15 : 1.30;
+        const base = spin ? 12 : air ? 11 : p.state === 'ATTACK_3' ? 13 : p.state === 'ATTACK_2' ? 9 : 8;
+        const dmg = Math.round(base * power);
 
-        let landedAny = false;
+        let landed = false;
         for (const e of this.enemies) {
             if (!e.isHittable()) continue;
             const dx = e.pos.x - p.pos.x;
             const dz = Math.abs(e.pos.z - p.pos.z);
-            const inFront = isSpin || (p.facingRight ? dx > -0.65 && dx < reachX : dx < 0.65 && dx > -reachX);
-            const inDist = Math.abs(dx) <= reachX && dz <= reachZ;
-
-            if (inFront && inDist) {
-                const knockDir = dx >= 0 ? 1 : -1;
-                const minFloor = this.getBossMinHpFloor(e);
-                if (e.takeHit(dmg, knockDir, isHeavy, minFloor)) {
-                    landedAny = true;
-                    const hitPos = e.pos.clone().add(new THREE.Vector3(0, 1.35, 0.25));
-                    this.vfx.spawnHitBurst(hitPos, isHeavy ? 0xff9430 : 0xffe07a, isHeavy);
-
-                    if (e.role === 'thief') {
-                        this.vfx.spawnPickup(e.drop || 'potion', e.pos);
-                        this.spawnDamagePopup(e.pos, e.drop === 'food' ? 'FOOD!' : 'POTION!', 'dmg-magic');
-                        this.score += 100;
-                    } else {
-                        const guarded = minFloor > 0 && e.hp === minFloor;
-                        const label = guarded ? 'GUARDS FIRST!' : isHeavy ? `-${dmg} KNOCKDOWN!` : `-${dmg}`;
-                        this.spawnDamagePopup(e.pos, label, isHeavy ? 'dmg-crit' : 'dmg-enemy');
-                        this.score += 20;
-                        this.comboCount++;
-                        this.comboDecayTimer = 2.6;
-                        if (this.comboCount >= 2) {
-                            this.ui.comboBadge.textContent = `${this.comboCount} HIT COMBO!`;
-                            this.ui.comboBadge.classList.remove('hidden');
-                        }
-                        if (e.state === 'DEAD') this.onEnemyKilled(e);
-                    }
-                }
-            }
+            const inFront = spin || (p.facingRight ? dx > -0.65 && dx < reachX : dx < 0.65 && dx > -reachX);
+            if (!inFront || Math.abs(dx) > reachX || dz > reachZ) continue;
+            if (this.strikeEnemy(e, dmg, dx >= 0 ? 1 : -1, heavy, heavy ? 0xff9430 : 0xffe07a)) landed = true;
         }
-
-        // Ground/Jump/Spin melee strikes also slice and KILL attacking Wild Dogs / Hellhounds!
         for (const dog of this.wildDogs) {
             if (!dog.isHittable()) continue;
-            const ddx = dog.pos.x - p.pos.x;
-            const ddz = Math.abs(dog.pos.z - p.pos.z);
-            const inFront = isSpin || (p.facingRight ? ddx > -0.75 && ddx < reachX + 0.25 : ddx < 0.75 && ddx > -(reachX + 0.25));
-            if (inFront && Math.abs(ddx) <= reachX + 0.25 && ddz <= reachZ + 0.25) {
-                const knockDir = ddx >= 0 ? 1 : -1;
-                const killed = dog.takeDamage(dmg, knockDir, isHeavy);
-                landedAny = true;
-                this.vfx.spawnHitBurst(dog.pos.clone().add(new THREE.Vector3(0, 0.7, 0)), isHeavy ? 0xff9430 : 0xffe07a, isHeavy);
-                this.spawnDamagePopup(dog.pos, killed ? '🐺 HOUND SLAIN!' : `-${dmg}`, killed ? 'dmg-crit' : 'dmg-enemy');
-                this.comboCount++;
-                this.comboDecayTimer = 2.6;
-                if (this.comboCount >= 2) {
-                    this.ui.comboBadge.textContent = `${this.comboCount} HIT COMBO!`;
-                    this.ui.comboBadge.classList.remove('hidden');
-                }
-                if (killed) this.onWildDogKilled(dog);
-            }
+            const dx = dog.pos.x - p.pos.x;
+            const dz = Math.abs(dog.pos.z - p.pos.z);
+            const r = reachX + 0.25;
+            const inFront = spin || (p.facingRight ? dx > -0.75 && dx < r : dx < 0.75 && dx > -r);
+            if (!inFront || Math.abs(dx) > r || dz > reachZ + 0.25) continue;
+            this.strikeDog(dog, dmg, dx >= 0 ? 1 : -1, heavy);
+            landed = true;
         }
-
-        // Airborne Jump-Slash hits flying Sky Firebirds (ground slashes cannot reach them!)
-        if (!p.onGround && p.pos.y >= 0.72) {
+        if (air && p.airY >= 0.72) {
             for (const b of this.skyBirds) {
                 if (!b.alive) continue;
-                const bdx = b.pos.x - p.pos.x;
-                const bdz = Math.abs(b.pos.z - p.pos.z);
-                if (Math.abs(bdx) <= 2.95 && bdz <= 1.65) {
-                    if (b.takeHit(MELEE_DAMAGE)) {
-                        landedAny = true;
-                        this.vfx.spawnHitBurst(b.pos, 0xffaa30, true);
-                        this.spawnDamagePopup(b.pos, b.alive ? `SKY HIT -${MELEE_DAMAGE}!` : '🔥 FIREBIRD SLAIN!', 'dmg-crit');
-                        this.score += 100;
-                        if (!b.alive) this.onSkyBirdKilled(b);
-                    }
+                if (Math.abs(b.pos.x - p.pos.x) > 2.95 || Math.abs(b.pos.z - p.pos.z) > 1.65) continue;
+                if (b.takeHit(dmg)) {
+                    landed = true;
+                    this.vfx.spawnHitBurst(b.pos, 0xffaa30, true);
+                    this.pop(b.pos, `-${dmg}`, 'heavy', 0.6);
+                    this.score += 100;
+                    if (!b.alive) this.onSkyBirdKilled(b);
                 }
             }
         }
+        if (air && p.airY >= 0.5 && this.caravan && this.caravan.strikeDriver(p)) landed = true;
+        if (this.cavalry.strike(reachX, reachZ, spin, air, dmg)) landed = true;
+        // A blow that finds a body goes no further: only a clear swing reaches the lock.
+        if (!landed && this.strikeWagon(reachX, reachZ, spin, heavy)) landed = true;
+        if (this.strikeRunner(reachX, reachZ, spin)) landed = true;
 
-        if (landedAny) {
+        if (landed) {
             p.attackHitApplied = true;
-            this.sound.playHit(isHeavy);
-            this.hitStopTimer = isHeavy ? 0.060 : 0.032;
-            this.addCameraShake(isHeavy ? 0.20 : 0.09, isHeavy ? 0.20 : 0.08);
-            this.voice.trigger(heroDef, 'hit', { combo: this.comboCount, enemiesLeft: this.enemies.length });
-            this.updatePlayerHud();
+            this.sound.at(this.panAt(p.pos.x + (p.facingRight ? 1.5 : -1.5))).playHit(heavy);
+            this.hitStopTimer = heavy ? 0.060 : 0.032;
+            this.addCameraShake(heavy ? 0.20 : 0.09, heavy ? 0.18 : 0.07);
+            this.voice.trigger(hero, 'hit', { combo: this.comboCount, enemiesLeft: this.enemies.length });
         }
     }
 
-    maybeDropHealthPill(pos, isMajor = false) {
-        if (!this.player) return;
-        this.killsSinceHealthDrop = (this.killsSinceHealthDrop || 0) + 1;
+    // =====================================================================
+    // Damage to the player
+    // =====================================================================
+    applyDamageToPlayer(dmg, knockDir, heavy, unblockable = false, attacker = null) {
+        const p = this.player;
+        if (!p || !p.isHittable()) return false;
+        dmg = Math.max(1, Math.round(dmg));
 
-        const injured = this.player.hp < this.player.maxHp;
-        const lowHp = this.player.hp <= this.player.maxHp * 0.5;
-        let chance = 0.14;
-        if (isMajor) {
-            chance = injured ? 1.0 : 0.72;
-        } else if (injured && this.killsSinceHealthDrop >= 4) {
-            chance = 1.0; // Guaranteed health pill pity drop after 4 kills when hurt!
-        } else if (lowHp) {
-            chance = 0.42;
-        } else if (injured) {
-            chance = 0.26;
+        if (!unblockable && p.canBlockFromDirection(knockDir)) {
+            if (p.isParryWindow()) {
+                // Parry: no damage, the attacker reels, and it feeds the Valor meter.
+                this.parries++;
+                p.onShieldBlocked(knockDir * 0.3);
+                this.sound.playShieldBlock();
+                this.vfx.spawnBlockSparks(p.pos, p.facingRight);
+                this.vfx.spawnShockwave(p.pos, 1.9, 0xfff0b0, 0.3);
+                this.pop(p.pos, 'Parry', 'valor', 2.4);
+                this.addValor(10);
+                this.score += 60;
+                this.hitStopTimer = 0.09;
+                this.addCameraShake(0.14, 0.12);
+                if (attacker && attacker.isAlive && attacker.isAlive() && !attacker.superArmor) {
+                    attacker.takeHit(0, -knockDir, false);
+                    if (attacker.state === 'HIT') attacker.stateTimer = 0.95;
+                    this.director.onEnemyHit(attacker, false);
+                }
+                return false;
+            }
+            if (heavy) {
+                // A heavy blow smashes through a held guard: no damage, but the hero is left open.
+                p.setBlocking(false);
+                p.state = 'HIT';
+                p.stateTimer = 0.55;
+                p.vel.x = knockDir * 5.0;
+                p.invulnTimer = Math.max(p.invulnTimer, 0.2);
+                p.playAnim('BlockHit', false, 0.9, 0.05);
+                this.sound.playShieldBlock();
+                this.sound.playHit(true);
+                this.vfx.spawnBlockSparks(p.pos, p.facingRight);
+                this.pop(p.pos, 'Guard broken', 'hurt', 2.4);
+                this.addCameraShake(0.22, 0.2);
+                this.hitStopTimer = 0.05;
+                return false;
+            }
+            p.onShieldBlocked(knockDir);
+            this.sound.playShieldBlock();
+            this.vfx.spawnBlockSparks(p.pos, p.facingRight);
+            this.addValor(3);
+            this.voice.trigger(this.hero, 'block', {});
+            this.addCameraShake(0.12, 0.09);
+            this.hitStopTimer = 0.04;
+            return false;
         }
 
-        if (Math.random() < chance) {
-            this.killsSinceHealthDrop = 0;
-            this.vfx.spawnPickup('health_pill', new THREE.Vector3(pos.x, 0, pos.z));
+        // Behind a shield held the wrong way, or bent over the lock of a wagon, he is not braced for it.
+        const atLock = Boolean(this.caravan && this.caravan.worked);
+        const backstab = !unblockable && (p.isBlocking || atLock);
+        if (!p.takeHit(dmg, knockDir, heavy || backstab)) return false;
+        if (atLock && backstab) this.hintOnce('atLock', 'Any blow floors you while you strike the lock. Turn and meet them first.', 5);
+        this.damageTaken += dmg;
+        this.comboCount = 0;
+        this.director.onPlayerHurt();
+        this.sound.at(this.panAt(p.pos.x)).playHit(heavy || backstab);
+        this.vfx.spawnHitBurst(p.pos.clone().add(v3(0, 1.35, 0.2)), 0xff4228, heavy || backstab);
+        this.pop(p.pos, `-${dmg}`, 'hurt', 2.3);
+        // A boss gloats when the hero falls, or is nearly spent.
+        if (this.bossEnemy) {
+            if (!p.isAlive()) this.bossSay('gloat', true);
+            else if (p.hp <= p.maxHp * 0.3 && this.bossGloatTimer <= 0 && this.bossSay('gloat')) this.bossGloatTimer = 20;
+        }
+        this.voice.trigger(this.hero, 'hurt', {});
+        this.addCameraShake(0.22, heavy ? 0.24 : 0.16);
+        this.pipeline.addDamagePulse(heavy ? 0.9 : 0.55);
+        this.hitStopTimer = 0.045;
+        return true;
+    }
+
+    checkEnemyAttackHit(e) {
+        const p = this.player;
+        if (!p || !p.isHittable() || !e.isInActiveAttackWindow()) return;
+        if (!e.slashSpawned) {
+            e.slashSpawned = true;
+            // A whip, a ball on a chain or a boss's blade draws its own line through the air.
+            if (!(e.swordRig && (e.swordRig.lash || e.swordRig.trail))) this.vfx.spawnSlashArc(e.pos, e.facingRight, 'foe', e.pendingHeavy ? 0xff3a1c : 0xff7a50);
+            const heard = this.sound.at(this.panAt(e.pos.x));
+            if (e.stance) heard.playWhip();
+            else heard.playSlash(e.pendingHeavy);
+        }
+        const dx = p.pos.x - e.pos.x;
+        const dz = Math.abs(p.pos.z - e.pos.z);
+        const big = e.isBoss || e.role === 'mini_boss';
+        const reach = e.meleeReach || (big ? 2.55 : 2.15);
+        const inFront = e.facingRight ? dx > -0.4 && dx < reach : dx < 0.4 && dx > -reach;
+        if (!inFront || dz >= 1.1 || p.airY >= 1.15) return;
+
+        e.attackHitApplied = true;
+        const heavy = e.pendingHeavy || e.charging || e.state === 'ATTACK_3';
+        const dmg = e.damage * (heavy ? 1.3 : 1) * (e.enraged ? 1.15 : 1);
+        this.applyDamageToPlayer(dmg, dx >= 0 ? 1 : -1, heavy, false, e);
+    }
+
+    resolveSlam(e) {
+        const p = this.player;
+        const radius = e.isBoss ? 3.9 : 3.3;
+        this.vfx.spawnShockwave(e.pos, radius, 0xff7a30, 0.45);
+        this.vfx.spawnHitBurst(e.pos.clone().setY(0.4), 0xffb060, true);
+        this.sound.at(this.panAt(e.pos.x)).playMeteorImpact();
+        this.addCameraShake(0.35, 0.34);
+        if (!p || !p.isHittable() || p.airY > 0.55) return;
+        const dx = p.pos.x - e.pos.x;
+        const dz = (p.pos.z - e.pos.z) * 1.3;
+        if (Math.hypot(dx, dz) <= radius) {
+            this.applyDamageToPlayer(e.damage * 1.45, dx >= 0 ? 1 : -1, true, true, e);
+        }
+    }
+
+    // ---- Callbacks from the combat director ---------------------------------
+    onEnemyAttackTell(e, heavy) {
+        if (heavy) {
+            this.pop(e.pos, '!', 'heavy', e.barHeight + 0.2);
+            this.sound.playUi(250);
+        }
+    }
+
+    onEnemySlamTell(e, windup) {
+        this.vfx.spawnGroundTell(e.pos, e.isBoss ? 3.9 : 3.3, windup, 0xff5a20);
+        this.sound.playUi(170);
+    }
+
+    onBossMagic(e, bm, p) {
+        const { min, max } = this.arena();
+        const cx = clamp(p.pos.x + p.vel.x * 0.35, min + 1.5, max - 1.5);
+        const cz = clamp(p.pos.z, ROAD_MIN_Z + 0.6, ROAD_MAX_Z - 0.6);
+        this.vfx.spawnBossMagicZone(v3(cx, 0, cz), {
+            radius: bm.radius,
+            colorHex: bm.colorHex,
+            coreHex: bm.coreHex,
+            telegraphSec: 1.25,
+            meteorCount: bm.meteorCount,
+            damage: Math.round(bm.damage * this.difficulty.enemyDamage),
+            owner: e,
+        });
+        this.hud.banner(bm.name, { style: 'small danger', dur: 1.4 });
+        this.hintOnce('circle', 'Get out of the circle. It drains your life into the boss.', 5);
+        this.hud.setBossCast(bm.name, 2.6);
+        this.sound.playBossMagicCast();
+        this.addCameraShake(0.3, 0.16);
+    }
+
+    onBossPhase(e, phase) {
+        const p = this.player;
+        this.vfx.spawnShockwave(e.pos, 4.6, phase === 3 ? 0xff3a1c : 0xffa040, 0.6);
+        this.sound.playBossMagicCast();
+        this.pipeline.addFlash(0.3);
+        this.addCameraShake(0.5, 0.3);
+        this.hud.banner(phase === 3 ? `${e.name} is enraged` : `${e.name} presses the attack`, { style: 'small danger', dur: 1.8 });
+        this.bossSay(phase === 3 ? 'enrage' : 'taunt', true, e);
+        this.bossMoves.onPhase(e, phase);
+        // The roar throws the hero back so the next phase starts at arm's length.
+        if (p && p.isAlive()) {
+            const dx = p.pos.x - e.pos.x;
+            if (Math.hypot(dx, p.pos.z - e.pos.z) < 4.2) {
+                p.setBlocking(false);
+                p.vel.x = (dx >= 0 ? 1 : -1) * 9;
+            }
+        }
+    }
+
+    // =====================================================================
+    // Kills, drops, pickups
+    // =====================================================================
+    // Health comes only from the scavenger (strikeRunner). The fallen leave nothing to heal with: fire-birds
+    // and bosses drop flasks of the champion's own power and that is all.
+    onEnemyKilled(e) {
+        const major = e.isBoss || e.role === 'mini_boss';
+        this.kills++;
+        this.score += e.isBoss ? 1500 : major ? 600 : 250;
+        this.director.releaseTokens(e);
+        if (e.shatters) {
+            // The barrow dead do not fall: they come apart, thrown the way the blow went.
+            const dir = Math.sign(e.vel.x) || (e.pos.x >= this.player.pos.x ? 1 : -1);
+            this.graveFx.shatter(e, dir, e.tint);
+            e.root.visible = false;
+            e.stateTimer = Math.min(e.stateTimer, 0.05);
+            this.vfx.spawnHitBurst(e.pos.clone().add(v3(0, 1.15, 0.2)), 0xe8e2cc, true);
+            this.sound.at(this.panAt(e.pos.x)).playBoneShatter();
+        } else {
+            this.sound.at(this.panAt(e.pos.x)).playDeath();
+        }
+        if (e.isBoss) {
+            this.dropBossSpoils(e);
+            if (!this.bossFoes.some((f) => f !== e && f.isAlive())) this.bossMoves.rout();
+            if (e === this.bossEnemy) this.bossEnemy = this.bossFoes.find((f) => f !== e && f.isAlive()) || e;
+            // A dead boss has nothing more to say; the hero gets the last word.
+            if (this.bossEnemy === e) this.voice.stopBoss();
+        }
+        this.voice.trigger(this.hero, 'kill', { combo: this.comboCount, enemiesLeft: Math.max(0, this.enemies.length - 1), priority: major });
+        if (e === this.bossEnemy || e.isBoss) {
+            this.slowMoTimer = 1.1;
+            this.pipeline.addFlash(0.45);
+            this.addCameraShake(0.6, 0.3);
         }
     }
 
@@ -2733,10 +2854,6 @@ class GoldenAxeWebGame {
         this.kills++;
         this.score += dog.isHellhound ? 260 : 180;
         this.sound.playDogDeath();
-        this.vfx.spawnHitBurst(dog.pos.clone().add(new THREE.Vector3(0, 0.6, 0)), dog.isHellhound ? 0xff4c1c : 0xffd066, true);
-        this.maybeDropHealthPill(dog.pos, false);
-        this.voice.trigger(HEROES[this.selectedHeroIdx], 'kill', { combo: this.comboCount, enemiesLeft: this.enemies.length });
-        this.updatePlayerHud();
     }
 
     onSkyBirdKilled(bird) {
@@ -2744,291 +2861,648 @@ class GoldenAxeWebGame {
         this.score += 400;
         this.sound.playBirdScreech();
         this.vfx.spawnHitBurst(bird.pos, 0xffe066, true);
-        // Reward jump-kill with a glowing Potion or Food pickup on the road below!
-        const dropPos = new THREE.Vector3(bird.pos.x, 0, bird.pos.z);
-        this.vfx.spawnPickup(Math.random() < 0.6 ? 'potion' : 'food', dropPos);
-        this.voice.trigger(HEROES[this.selectedHeroIdx], 'bird_kill', { priority: true });
-        this.updatePlayerHud();
+        this.vfx.spawnPickup('valor', v3(bird.pos.x, 0, bird.pos.z));
+        this.voice.trigger(this.hero, 'bird_kill', { priority: true });
     }
 
-    applyDamageToPlayer(dmg, knockDir, heavy, unblockable = false) {
-        if (!this.player || !this.player.isHittable()) return;
-
-        // Directional Front-Only Shield Block!
-        // Front blows, arrows, axes & knives clang off the raised shield for 0 damage;
-        // back attacks & overhead boss AoE meteors pierce through (run out of boss magic zones!).
-        if (!unblockable && this.player.canBlockFromDirection(knockDir)) {
-            this.player.onShieldBlocked(knockDir);
-            this.sound.playShieldBlock();
-            this.vfx.spawnBlockSparks(this.player.pos, this.player.facingRight);
-            this.spawnDamagePopup(this.player.pos, '🛡 BLOCKED!', 'dmg-block');
-            this.voice.trigger(HEROES[this.selectedHeroIdx], 'block', { priority: true });
-            this.addCameraShake(0.12, 0.11);
-            this.hitStopTimer = 0.045;
+    onPickup(type, pos) {
+        const p = this.player;
+        this.sound.playPickup();
+        this.score += 150;
+        if (type === 'valor') {
+            this.addValor(50);
+            this.pop(pos, `+${HERO_POWER_NAME}`, 'valor', 1.4);
             return;
         }
+        const heal = Math.round(p.maxHp * (type === 'food' ? 0.3 : 0.2));
+        p.hp = Math.min(p.maxHp, p.hp + heal);
+        this.vfx.spawnHitBurst(p.pos.clone().add(v3(0, 1.25, 0.2)), 0x52ff96, false);
+        this.pop(pos, `+${heal}`, 'heal', 1.4);
+    }
 
-        const wasBackstab = !unblockable && this.player.isBlocking;
-        if (this.player.takeHit(dmg, knockDir, heavy || wasBackstab)) {
-            this.damageTaken += dmg;
-            this.comboCount = 0;
-            this.ui.comboBadge.classList.add('hidden');
-            this.sound.playHit(heavy || wasBackstab);
-            this.vfx.spawnHitBurst(this.player.pos.clone().add(new THREE.Vector3(0, 1.35, 0.2)), 0xff4228, heavy || wasBackstab);
-            const label = unblockable ? `☄ METEOR -${dmg}!` : wasBackstab ? `BACKSTAB -${dmg}!` : `-${dmg}`;
-            this.spawnDamagePopup(this.player.pos, label, 'dmg-player');
-            this.voice.trigger(HEROES[this.selectedHeroIdx], 'hurt');
-            this.addCameraShake(0.22, 0.22);
-            this.hitStopTimer = 0.045;
-            this.updatePlayerHud();
+    onHeroProjectileHit(kind, target, dmg, knockDir, heavy) {
+        if (kind === 'bird') {
+            if (target.takeHit(dmg)) {
+                this.sound.playHit(true);
+                this.pop(target.pos, `-${dmg}`, 'heavy', 0.6);
+                this.score += 120;
+                if (!target.alive) this.onSkyBirdKilled(target);
+            }
+        } else if (kind === 'dog') {
+            this.sound.playHit(heavy);
+            this.strikeDog(target, dmg, knockDir, heavy);
+        } else {
+            this.attackSerial++;
+            if (this.strikeEnemy(target, dmg, knockDir, heavy, heavy ? 0xff9430 : 0xffe07a)) {
+                this.sound.playHit(heavy);
+                this.voice.trigger(this.hero, 'hit', { combo: this.comboCount, enemiesLeft: this.enemies.length });
+            }
         }
     }
 
-    checkEnemyAttackHit(e) {
-        if (!this.player || !this.player.isHittable()) return;
-        if (!e.isInActiveAttackWindow()) return;
-
-        if (!e.slashSpawned) {
-            e.slashSpawned = true;
-            this.vfx.spawnSlashArc(e.pos, e.facingRight, 'attack1', 0xff5238);
-            this.sound.playSlash(e.heavyKnockdown);
-        }
-
-        const dx = this.player.pos.x - e.pos.x;
-        const dz = Math.abs(this.player.pos.z - e.pos.z);
-        const reach = e.isBoss || e.role === 'mini_boss' ? 2.55 : 2.15;
-        const inFront = e.facingRight ? dx > -0.4 && dx < reach : dx < 0.4 && dx > -reach;
-
-        if (inFront && dz < 1.1 && this.player.pos.y < 1.15) {
-            e.attackHitApplied = true;
-            const knockDir = dx >= 0 ? 1 : -1;
-            const heavy = e.heavyKnockdown || e.charging || Math.random() < 0.25;
-            this.applyDamageToPlayer(e.damage, knockDir, heavy);
-        }
-    }
-
-    onEnemyKilled(e) {
-        this.kills++;
-        this.score += e.isBoss ? 1500 : e.role === 'mini_boss' ? 600 : 250;
-        this.maybeDropHealthPill(e.pos, Boolean(e.isBoss || e.role === 'mini_boss'));
-        this.voice.trigger(HEROES[this.selectedHeroIdx], 'kill', {
-            combo: this.comboCount,
-            enemiesLeft: Math.max(0, this.enemies.length - 1),
-            priority: Boolean(e.isBoss || e.role === 'mini_boss'),
-        });
-        this.updatePlayerHud();
-    }
-
-    resolveBodySeparation(minX, maxX) {
-        const all = [];
-        if (this.player && this.player.isSolid()) all.push(this.player);
-        for (const e of this.enemies) {
-            if (e.isSolid()) all.push(e);
-        }
-
-        for (let i = 0; i < all.length; i++) {
-            for (let j = i + 1; j < all.length; j++) {
-                const a = all[i];
-                const b = all[j];
-                if (Math.abs(a.pos.y - b.pos.y) > 1.3) continue;
-
-                const dx = b.pos.x - a.pos.x;
-                const dz = (b.pos.z - a.pos.z) * 1.45;
-                const dist = Math.hypot(dx, dz);
-                const minDist = a.bodyRadius + b.bodyRadius;
-                if (dist < minDist) {
-                    const overlap = (minDist - dist) * 0.52;
-                    let nx = dist > 0.001 ? dx / dist : (i % 2 === 0 ? 1 : -1);
-                    let nz = dist > 0.001 ? dz / dist : 0;
-                    a.pos.x = Math.max(minX, Math.min(maxX, a.pos.x - nx * overlap));
-                    b.pos.x = Math.max(minX, Math.min(maxX, b.pos.x + nx * overlap));
-                    a.pos.z = Math.max(ROAD_MIN_Z, Math.min(ROAD_MAX_Z, a.pos.z - nz * overlap * 0.65));
-                    b.pos.z = Math.max(ROAD_MIN_Z, Math.min(ROAD_MAX_Z, b.pos.z + nz * overlap * 0.65));
-                    a.root.position.copy(a.pos);
-                    b.root.position.copy(b.pos);
+    checkSpikeTraps() {
+        const traps = this.world.spikeTraps;
+        if (!traps || !traps.length) return;
+        const now = performance.now();
+        const p = this.player;
+        for (const trap of traps) {
+            if (trap.state !== 'UP') continue;
+            const over = (ent) => Math.abs(ent.pos.x - trap.x) < trap.halfW && Math.abs(ent.pos.z - trap.z) < trap.halfD;
+            if (p && p.isHittable() && p.pos.y < 0.58 && over(p) && now - (trap.hitCooldowns.get(p) || 0) > 950) {
+                trap.hitCooldowns.set(p, now);
+                this.applyDamageToPlayer(10, p.pos.x >= trap.x ? 1 : -1, true, true);
+            }
+            for (const e of this.enemies) {
+                if (!e.isHittable() || e.pos.y > 0.55 || !over(e)) continue;
+                if (now - (trap.hitCooldowns.get(e) || 0) < 1100) continue;
+                trap.hitCooldowns.set(e, now);
+                if (e.takeHit(10, e.pos.x >= trap.x ? 1 : -1, false)) {
+                    this.vfx.spawnHitBurst(v3(e.pos.x, 0.7, e.pos.z), 0xff4228, false);
+                    this.pop(e.pos, '-10', 'hit', e.barHeight);
+                    if (e.state === 'DEAD') this.onEnemyKilled(e);
                 }
             }
         }
     }
 
-    onStageCleared() {
-        this.mode = 'STAGE_CLEAR';
-        this.stageClearTimer = 2.6;
-        // Original arcade preserves health & potions between stages (campfire stages provide food!)
-        this.savedHp = this.player.hp;
-        this.savedPotions = this.player.potions;
-        this.savedLives = this.player.lives;
-
-        this.player.state = 'CHEER';
-        this.player.playAnim('Cheer', true, 1.1, 0.14);
-        this.sound.startBgm('victory');
-        this.showBanner(`★ ${STAGES[this.stageIdx].title} CLEARED! ★`, 2.5);
-    }
-
-    advanceToNextStage() {
-        const current = STAGES[this.stageIdx];
-        if (this.stageIdx >= STAGES.length - 1) {
-            if (current.endingDialog) {
-                this.showDialog('KING OF YURIA', current.endingDialog, () => this.showEndScreen(true));
-            } else {
-                this.showEndScreen(true);
+    resolveBodySeparation(foeMinX, foeMaxX, heroMinX, heroMaxX) {
+        const all = [];
+        if (this.player && this.player.isSolid()) all.push(this.player);
+        for (const e of this.enemies) if (e.isSolid()) all.push(e);
+        for (let i = 0; i < all.length; i++) {
+            for (let j = i + 1; j < all.length; j++) {
+                const a = all[i];
+                const b = all[j];
+                if (Math.abs(a.pos.y - b.pos.y) > 1.3) continue;
+                const dx = b.pos.x - a.pos.x;
+                const dz = (b.pos.z - a.pos.z) * 1.45;
+                const dist = Math.hypot(dx, dz);
+                const minDist = a.bodyRadius + b.bodyRadius;
+                if (dist >= minDist) continue;
+                const overlap = (minDist - dist) * 0.52;
+                const nx = dist > 0.001 ? dx / dist : (i % 2 === 0 ? 1 : -1);
+                const nz = dist > 0.001 ? dz / dist : 0;
+                // Dashing heroes slip past bodies instead of being shoved.
+                if (a === this.player && a.state === 'DIVE') continue;
+                const aw = a === this.player && a.state === 'DASH' ? 0 : 1;
+                a.pos.x = clamp(a.pos.x - nx * overlap * aw, a === this.player ? heroMinX : foeMinX, a === this.player ? heroMaxX : foeMaxX);
+                b.pos.x = clamp(b.pos.x + nx * overlap, foeMinX, foeMaxX);
+                a.pos.z = clamp(a.pos.z - nz * overlap * 0.65 * aw, ROAD_MIN_Z, ROAD_MAX_Z);
+                b.pos.z = clamp(b.pos.z + nz * overlap * 0.65, ROAD_MIN_Z, ROAD_MAX_Z);
+                a.root.position.copy(a.pos);
+                b.root.position.copy(b.pos);
             }
-        } else {
-            this.loadStage(this.stageIdx + 1, true);
         }
     }
 
-    showEndScreen(victory) {
-        this.mode = victory ? 'VICTORY' : 'GAME_OVER';
-        this.sound.startBgm(victory ? 'victory' : 'campfire');
-
-        // Exact Player.java:150 Strength Rating formula: 0.075 * (score / usedLives)
-        const strength = 0.075 * (this.score / Math.max(1, this.usedLives));
-        const grade =
-            strength >= 800 ? 'S+' :
-            strength >= 520 ? 'S' :
-            strength >= 320 ? 'A' :
-            strength >= 180 ? 'B' :
-            strength >= 80  ? 'C' : 'D';
-
-        this.ui.endTitle.textContent = victory ? 'VICTORY — ZIKLAG & THE BROKEN CITIES RESTORED!' : 'EXPEDITION FALLEN IN BATTLE';
-        this.ui.endSubtitle.textContent = victory
-            ? `${HEROES[this.selectedHeroIdx].name} led the 4 champions to shatter the ravaging horde, free the captives of Ziklag, and recover all that was lost!`
-            : `Fallen during ${STAGES[this.stageIdx].title}. Rise again — the captives of Ziklag still count on you!`;
-        this.ui.endGrade.textContent = `${grade} (${strength.toFixed(1)})`;
-        this.ui.endStats.innerHTML = `
-            <div><span>SCORE</span><strong>${this.score.toLocaleString()}</strong></div>
-            <div><span>FOES VANQUISHED</span><strong>${this.kills}</strong></div>
-            <div><span>MAGIC CAST</span><strong>${this.magicUsed}</strong></div>
-            <div><span>LIVES USED</span><strong>${this.usedLives}</strong></div>
-        `;
-        this.ui.endPrimaryBtn.textContent = victory ? '⚔ Launch New Expedition' : '⚔ Continue Current Stage';
-        this.ui.endOverlay.classList.remove('hidden');
+    addCameraShake(duration, magnitude) {
+        if (!this.settings.shake) return;
+        this.shakeTimer = Math.max(this.shakeTimer, duration);
+        this.shakeMag = Math.max(this.shakeMag, magnitude);
     }
 
-    // =========================================================================
-    // CAMERA & HUD PROJECTION
-    // =========================================================================
+    // =====================================================================
+    // Frame
+    // =====================================================================
+    loop() {
+        let dt = Math.min(0.05, this.clock.getDelta());
+        if (this.paused) return;
+
+        switch (this.mode) {
+            case 'TITLE':
+                this.updateTitle(dt);
+                break;
+            case 'PLAYING':
+            case 'STAGE_CLEAR':
+                if (this.slowMoTimer > 0) {
+                    this.slowMoTimer -= dt;
+                    dt *= 0.35;
+                }
+                this.updateGameplay(dt);
+                break;
+            case 'FINALE':
+                if (!this.finale.update(dt)) return;
+                break;
+            case 'DIALOG':
+            case 'END':
+                if (this.finale.active) {
+                    // the last scene plays on behind the card
+                    this.finale.update(dt);
+                } else if (this.player) {
+                    this.player.mixer.update(dt);
+                    for (const car of this.caravans) car.update(dt, false);
+                    this.updateCamera(dt);
+                    this.world.update(dt, this.camX);
+                }
+                break;
+            case 'CHAPTER':
+                if (!this.chapterIsReady) return;
+                this.updateCamera(dt);
+                this.world.update(dt, this.camX);
+                break;
+            case 'INTERLUDE':
+                if (!this.interlude.update(dt)) return;
+                break;
+            default:
+                return;
+        }
+
+        this.lightPool.update(this.lightFocus);
+        this.pipeline.render(this.scene, this.camera, dt);
+    }
+
+    updateGameplay(dt) {
+        const p = this.player;
+        if (this.hitStopTimer > 0) {
+            this.hitStopTimer -= dt;
+            this.updateCamera(dt);
+            return;
+        }
+        if (this.magicFreezeTimer > 0) this.magicFreezeTimer -= dt;
+        if (this.comboDecayTimer > 0) {
+            this.comboDecayTimer -= dt;
+            if (this.comboDecayTimer <= 0) this.comboCount = 0;
+        }
+
+        const { min: minX, max: maxX } = this.arena();
+        // The hero and the AI are held to the level part of the arena; see fightArena().
+        const { min: heroMinX, max: heroMaxX } = this.fightArena();
+        // How far off screen an enemy may stand. On broken ground the limit never sits in a
+        // ravine, or it would drag whoever is waiting behind it over the edge.
+        const terrain = this.world.terrain;
+        const foeMinX = terrain ? terrain.safeX(minX - 4, -1) : minX - 4;
+        const foeMaxX = terrain ? terrain.safeX(maxX + 5, 1) : maxX + 5;
+        const playing = this.mode === 'PLAYING';
+
+        if (playing) {
+            this.stageTime += dt;
+            this.campaignTime += dt;
+            this.updatePlayerMovement();
+            p.update(dt, heroMinX, heroMaxX);
+            this.trackFooting(p);
+            this.trackPlayerState();
+            this.checkPlayerAttackHits();
+            this.checkPlayerKickHits();
+            this.checkPlayerBackhandHits();
+            this.updateRunner(dt);
+            this.updateBossTalk(dt);
+            this.updateBossRituals(dt);
+        } else {
+            p.vel.set(0, 0, 0);
+            p.update(dt, this.stageMinX, this.stageMaxX);
+            this.stageClearTimer -= dt;
+            if (this.stageClearTimer <= 0) {
+                this.advanceToNextStage();
+                return;
+            }
+        }
+
+        // Enemies
+        const aiActive = playing && p.isAlive();
+        if (aiActive) {
+            this.director.update(dt, heroMinX, heroMaxX);
+        }
+        for (let i = this.enemies.length - 1; i >= 0; i--) {
+            const e = this.enemies[i];
+            if (!aiActive && e.isActiveCombatant() && !e.isBusy()) {
+                e.vel.x = 0;
+                e.vel.z = 0;
+                if (e.currentAnimName !== 'Idle') e.playAnim('Idle', true, 1.0, 0.15);
+            }
+            if (e.role === 'archer') {
+                if (!e.enteredArena && e.pos.x >= minX + 0.8 && e.pos.x <= maxX - 0.8) e.enteredArena = true;
+                e.update(dt, e.enteredArena ? Math.max(minX + 0.8, heroMinX) : foeMinX, e.enteredArena ? Math.min(maxX - 0.8, heroMaxX) : foeMaxX);
+            } else {
+                e.update(dt, foeMinX, foeMaxX);
+            }
+            if (e.pendingRiseFx) {
+                // 1: the ground breaks open; 2: the body is half out and shakes the soil off.
+                const breaking = e.pendingRiseFx === 1;
+                e.pendingRiseFx = 0;
+                this.graveFx.spawnDirtBurst(e.pos.x, e.pos.z, breaking ? 1.25 : 0.6);
+                if (breaking) {
+                    this.graveFx.spawnScar(e.pos.x, e.pos.z);
+                    this.sound.at(this.panAt(e.pos.x)).playGraveRise();
+                    this.addCameraShake(0.16, 0.1);
+                }
+            }
+            if (this.magicFreezeTimer <= 0 && playing) {
+                if (e.pendingArrowFire) {
+                    e.pendingArrowFire = false;
+                    this.sound.playArrowRelease();
+                    this.vfx.spawnFlamingArrow(e.getArrowLaunchPoint(), e.facingRight ? 1 : -1, e.damage, e.eliteArrows);
+                }
+                if (e.pendingSlam) {
+                    e.pendingSlam = false;
+                    this.resolveSlam(e);
+                }
+                this.checkEnemyAttackHit(e);
+            }
+            if (e.pos.y < FALL_DEATH_Y && !e.removed) this.onEnemyFell(e);
+            if (e.removed) {
+                this.playGroup.remove(e.root);
+                this.director.releaseTokens(e);
+                this.enemies.splice(i, 1);
+            }
+        }
+
+        this.bossMoves.update(dt);
+
+        // Sky birds
+        for (let i = this.skyBirds.length - 1; i >= 0; i--) {
+            const b = this.skyBirds[i];
+            if ((playing && this.magicFreezeTimer <= 0) || !b.alive) {
+                b.update(dt, p, this.camX);
+                if (b.pendingDrop) {
+                    b.pendingDrop = false;
+                    this.sound.playBirdScreech();
+                    this.vfx.spawnFallingFireball(b.pos, Math.round(MELEE_DAMAGE * this.difficulty.enemyDamage));
+                }
+            }
+            if (b.removed) {
+                this.playGroup.remove(b.root);
+                this.skyBirds.splice(i, 1);
+            }
+        }
+
+        // Hounds
+        for (let i = this.wildDogs.length - 1; i >= 0; i--) {
+            const dog = this.wildDogs[i];
+            if (playing && this.magicFreezeTimer <= 0) {
+                dog.update(dt, p, minX, maxX, (d, dmg, dirX) => {
+                    if (p.canBlockFromDirection(dirX)) {
+                        p.onShieldBlocked(dirX);
+                        this.sound.playShieldBlock();
+                        this.vfx.spawnBlockSparks(p.pos, p.facingRight);
+                        d.deflectByShield(-dirX);
+                        this.addValor(3);
+                        this.addCameraShake(0.11, 0.09);
+                    } else {
+                        this.applyDamageToPlayer(dmg * this.difficulty.enemyDamage, dirX, false);
+                    }
+                });
+                if (dog.pendingBark) {
+                    dog.pendingBark = false;
+                    this.sound.playDogBark();
+                }
+            } else if (!dog.alive || dog.state === 'FLEE') {
+                dog.update(dt, p, minX, maxX, null);
+            }
+            if (dog.removed) {
+                this.playGroup.remove(dog.root);
+                this.wildDogs.splice(i, 1);
+            }
+        }
+
+        if (playing) this.checkSpikeTraps();
+        this.updateArtStrikes(dt);
+        if (this.fallenHeroes.length) this.updateFallenHeroes(dt);
+        this.resolveBodySeparation(foeMinX, foeMaxX, heroMinX, heroMaxX);
+        for (const car of this.caravans) car.update(dt, playing);
+        this.cavalry.update(dt, playing);
+        this.grapple.update(dt);
+
+        this.graveFx.update(dt);
+        this.vfx.update(
+            dt,
+            p,
+            (type, pos) => this.onPickup(type, pos),
+            (dmg, knockDir, heavy = true, unblockable = false, drainTo = null) => {
+                const before = p.hp;
+                const hurt = this.applyDamageToPlayer(dmg, knockDir, heavy, unblockable);
+                if (hurt && drainTo) this.feedBoss(drainTo, before - Math.max(0, p.hp));
+                return hurt;
+            },
+            () => {
+                this.sound.playMeteorImpact();
+                this.addCameraShake(0.14, 0.13);
+            }
+        );
+        this.vfx.updateHeroProjectiles(dt, this.enemies, this.wildDogs, this.skyBirds, (kind, target, dmg, knockDir, heavy) => {
+            this.onHeroProjectileHit(kind, target, dmg, knockDir, heavy);
+        });
+
+        if (playing) {
+            this.updateBossCircles(dt);
+            this.updateWaves();
+            this.updateSpoils(dt);
+            if (this.mode !== 'PLAYING') {
+                // The stage was just cleared; keep this frame's view consistent.
+                this.updateCamera(dt);
+                this.syncHud();
+                return;
+            }
+            if (p.state === 'DEAD' && p.stateTimer <= 0.1) this.onPlayerDown();
+            else if (p.pos.y < FALL_DEATH_Y) this.onPlayerFell();
+        }
+
+        this.updateCamera(dt);
+        this.world.update(dt, this.camX, {
+            onLightning: () => {
+                this.sound.playThunder();
+                this.pipeline.addFlash(0.35);
+            },
+            onSpikeErupt: () => this.sound.playSpikeErupt(),
+        });
+        this.syncHud();
+    }
+
+    /** A playable fighter for `hero`, at full health including what rescues have added. */
+    async buildHeroFighter(hero) {
+        const model = await loadCachedModel(hero.model);
+        const f = new Fighter3D(model, this.retargeter, {
+            name: hero.name,
+            role: 'player',
+            model: hero.model,
+            scale: hero.scale,
+            hp: hero.hp,
+            power: hero.power,
+            damage: MELEE_DAMAGE,
+            speed: hero.speed,
+            runSpeed: hero.runSpeed,
+            gearPreset: hero.gearPreset,
+            isArcherHero: Boolean(hero.isArcherHero),
+            renderer: this.renderer,
+        });
+        f.maxHp += this.bonusMaxHp;
+        f.hp = f.maxHp;
+        f.terrain = this.world.terrain;
+        // The archer's quiver is filled once a chapter; coming back in after a fall does not refill it.
+        if (hero.arrowsPerStage) f.setArrows(this.quivers.has(hero.id) ? this.quivers.get(hero.id) : hero.arrowsPerStage);
+        return f;
+    }
+
+    // ---- Changing champion ------------------------------------------------
+    // A change is only ever queued. The next champion steps in when the current
+    // one falls, and that costs a revive like any other death, so it can never
+    // be used to top up health in the middle of a fight.
+
+    /** Queue `idx` to take over at the next death; the current hero, or null, cancels the queue. */
+    queueHero(idx) {
+        if (this.mode !== 'PLAYING' && this.mode !== 'DIALOG') return;
+        const cancel = idx === null || idx === this.heroIdx;
+        const token = ++this.queueSeq;
+        if (this.queuedFighter) this.playGroup.remove(this.queuedFighter.root);
+        this.queuedFighter = null;
+        this.queuedHeroIdx = cancel ? null : idx;
+        this.syncQueueUi();
+        if (cancel) return;
+        this.sound.playUi(620);
+        // Built now, out of sight, so the handover itself is instant.
+        this.buildHeroFighter(HEROES[idx]).then((f) => {
+            if (token !== this.queueSeq) return;
+            f.root.visible = false;
+            this.playGroup.add(f.root);
+            this.queuedFighter = f;
+        });
+    }
+
+    /** Step the queue on to the next other champion, then back to nobody. */
+    cycleQueuedHero() {
+        let next = ((this.queuedHeroIdx === null ? this.heroIdx : this.queuedHeroIdx) + 1) % HEROES.length;
+        if (next === this.heroIdx) next = null; // gone all the way round: back to nobody
+        this.queueHero(next);
+        const name = next === null ? null : HEROES[next].name;
+        this.hud.objective(name ? `${name} takes over if ${this.hero.name} falls` : 'Champion change cancelled', 3);
+    }
+
+    syncQueueUi() {
+        const lives = this.player ? this.player.lives : 0;
+        this.hud.setQueuedHero(this.heroIdx, this.queuedHeroIdx, lives);
+    }
+
+    /** The fallen hero stays where they fell; the queued one drops in beside them. */
+    handOverToQueuedHero() {
+        const old = this.player;
+        const f = this.queuedFighter;
+        const idx = this.queuedHeroIdx;
+        this.queuedFighter = null;
+        this.queuedHeroIdx = null;
+        this.queueSeq++;
+
+        this.fallenHeroes.push({ fighter: old, timer: 4 });
+        if (this.hero.arrowsPerStage) this.quivers.set(this.hero.id, old.arrows);
+        this.heroIdx = idx;
+        this.settings.hero = idx;
+        this.saveSettings();
+        // The saved game follows the new champion, but keeps its chapter-start totals.
+        const saved = this.readSave();
+        if (saved) {
+            saved.hero = idx;
+            try { localStorage.setItem(SAVE_KEY, JSON.stringify(saved)); } catch { /* storage unavailable */ }
+        }
+        const hero = this.hero;
+
+        f.lives = old.lives;
+        f.setPosition(old.pos.x, Math.max(0, old.pos.y) + 3.2, old.pos.z);
+        f.setFacingInstant(old.facingRight);
+        f.onGround = false;
+        f.vel.set(0, -2, 0);
+        f.state = 'JUMP';
+        f.invulnTimer = 2.4;
+        f.playAnim('Jump', false, 1.2, 0);
+        f.root.visible = true;
+        this.player = f;
+        this.prevPlayerState = 'JUMP';
+        this.mouseMoveTarget = null;
+        this.mouseAttackTarget = null;
+        this.kickHit.clear();
+
+        this.hud.setHero(hero);
+        this.hud.setRevives(f.lives, this.maxRevives);
+        this.syncQueueUi();
+        this.hud.banner(hero.name, { kicker: 'Takes up the fight', style: 'small', dur: 1.8 });
+        this.voice.trigger(hero, 'start', { priority: true });
+    }
+
+    updateFallenHeroes(dt) {
+        for (let i = this.fallenHeroes.length - 1; i >= 0; i--) {
+            const fh = this.fallenHeroes[i];
+            fh.timer -= dt;
+            fh.fighter.mixer.update(dt);
+            // Sink out of sight over the last second rather than popping away.
+            if (fh.timer < 1) fh.fighter.root.position.y = -(1 - fh.timer) * 1.2;
+            if (fh.timer <= 0) {
+                this.playGroup.remove(fh.fighter.root);
+                this.fallenHeroes.splice(i, 1);
+            }
+        }
+    }
+
+    /** Remember the last firm, level-headed place the hero stood, to be put back on after a fall. */
+    trackFooting(p) {
+        const terrain = this.world.terrain;
+        if (!terrain) return;
+        if (p.onGround && p.isAlive() && !terrain.pitAt(p.pos.x, 0.9)) {
+            this.lastSafe.x = p.pos.x;
+            this.lastSafe.z = p.pos.z;
+        }
+        if (terrain.pits.length && !this.terrainHintShown && !this.waveActive && this.waveIdx > 0) {
+            this.terrainHintShown = true;
+            this.hud.objective('Broken ground ahead. Jump the ledges and the ravines: a fall is a death.', 6);
+        }
+    }
+
+    /** The hero went into a ravine. It costs a life like any other death. */
+    onPlayerFell() {
+        const p = this.player;
+        const terrain = this.world.terrain;
+        this.sound.playFall();
+        this.addCameraShake(0.3, 0.16);
+        this.pipeline.addFlash(0.25);
+        const x = terrain ? terrain.safeX(this.lastSafe.x, this.lastSafe.x <= p.pos.x ? -1 : 1) : this.lastSafe.x;
+        p.setPosition(x, terrain ? terrain.surface(x, this.lastSafe.z) : 0, this.lastSafe.z);
+        p.floorY = p.pos.y;
+        p.vel.set(0, 0, 0);
+        p.onGround = true;
+        p.hp = 0;
+        p.state = 'DEAD';
+        p.stateTimer = 0;
+        if (p.isBlocking) p.setBlocking(false);
+        this.comboCount = 0;
+        this.mouseMoveTarget = null;
+        this.mouseAttackTarget = null;
+        this.hud.banner('Lost to the dark', { kicker: p.lives > 0 ? 'The fall took a life' : '', style: 'small danger', dur: 1.6 });
+        this.onPlayerDown();
+    }
+
+    /** An enemy went into a ravine: it is gone, and it counts. Champions climb back out. */
+    onEnemyFell(e) {
+        const terrain = this.world.terrain;
+        if (!e.isAlive()) {
+            e.removed = true;
+            return;
+        }
+        this.sound.at(this.panAt(e.pos.x)).playFall();
+        if ((e.isBoss || e.role === 'mini_boss') && terrain) {
+            const x = terrain.safeX(e.pos.x, this.player.pos.x >= e.pos.x ? 1 : -1, 1.6);
+            e.setPosition(x, terrain.surface(x, e.pos.z) + 3.4, e.pos.z);
+            e.vel.set(0, 0, 0);
+            e.onGround = false;
+            e.takeHit(Math.round(e.maxHp * 0.12), 0, false);
+            if (e.state === 'DEAD') this.onEnemyKilled(e);
+            return;
+        }
+        e.hp = 0;
+        e.state = 'DEAD';
+        e.stateTimer = 0.05;
+        e.root.visible = false;
+        e.shatters = false;
+        this.pop(v3(e.pos.x, 0, e.pos.z), 'FELL', 'valor', 1.4);
+        this.addValor(6);
+        this.onEnemyKilled(e);
+        e.removed = true;
+    }
+
+    onPlayerDown() {
+        let p = this.player;
+        if (p.lives > 0) {
+            this.vfx.dispelBossMagic();     // he does not rise into the fire that killed him
+            p.lives--;
+            this.revivesUsed++;
+            const handover = this.queuedHeroIdx !== null && this.queuedFighter;
+            if (handover) {
+                this.handOverToQueuedHero();
+                p = this.player;
+                this.vfx.spawnShockwave(p.pos, 4.2, 0xffe2a0, 0.55);
+                this.pipeline.addFlash(0.4);
+                for (const e of this.enemies) {
+                    if (!e.isHittable()) continue;
+                    const dx = e.pos.x - p.pos.x;
+                    if (Math.hypot(dx, e.pos.z - p.pos.z) < 4.2) e.takeHit(0, dx >= 0 ? 1 : -1, true);
+                }
+                return;
+            }
+            p.hp = p.maxHp;
+            p.state = 'GET_UP';
+            p.stateTimer = 0.9;
+            p.invulnTimer = 2.2;
+            p.playAnim('GetUp', false, 1.8, 0.1);
+            this.vfx.spawnShockwave(p.pos, 4.2, 0xffe2a0, 0.55);
+            this.pipeline.addFlash(0.4);
+            // Rising throws back whoever was standing over the body.
+            for (const e of this.enemies) {
+                if (!e.isHittable()) continue;
+                const dx = e.pos.x - p.pos.x;
+                if (Math.hypot(dx, e.pos.z - p.pos.z) < 4.2) e.takeHit(0, dx >= 0 ? 1 : -1, true);
+            }
+            this.hud.setRevives(p.lives, this.maxRevives);
+            this.syncQueueUi();
+            this.hud.banner('Rise', { kicker: p.lives === 0 ? 'Last stand' : '', style: 'small', dur: 1.4 });
+        } else {
+            this.showEnd(false);
+        }
+    }
+
     updateCamera(dt) {
-        if (!this.player) return;
-        const stageDef = STAGES[this.stageIdx];
-        if (stageDef && stageDef.isBonus) {
-            this.camX = 0;
-        } else {
-            const maxCam = this.waveActive ? this.waveLockX : Math.max(0, this.stageMaxX - 10);
-            const desiredX = Math.max(0, Math.min(maxCam, this.player.pos.x + 1.8));
-            this.camX += (desiredX - this.camX) * Math.min(1, dt * 5.2);
-        }
+        const p = this.player;
+        if (!p) return;
+        const maxCam = this.waveActive ? this.waveLockX : Math.max(0, this.stageMaxX - 10);
+        const desired = clamp(p.pos.x + 1.8, 0, maxCam);
+        this.camX += (desired - this.camX) * Math.min(1, dt * 5.2);
 
         let sx = 0;
         let sy = 0;
         if (this.shakeTimer > 0) {
             this.shakeTimer -= dt;
-            const k = Math.max(0, this.shakeTimer * 4);
-            sx = (Math.random() - 0.5) * 2 * this.shakeMag * Math.min(1, k);
-            sy = (Math.random() - 0.5) * 2 * this.shakeMag * Math.min(1, k);
+            const k = Math.min(1, Math.max(0, this.shakeTimer * 4));
+            sx = (Math.random() - 0.5) * 2 * this.shakeMag * k;
+            sy = (Math.random() - 0.5) * 2 * this.shakeMag * k;
+            if (this.shakeTimer <= 0) this.shakeMag = 0;
         }
-
-        this.camera.position.set(this.camX + sx, 4.95 + sy, 12.2);
-        this.camera.lookAt(this.camX + sx * 0.4, 1.55, -0.3);
+        // On rock the view rides up with the hero, but it does not follow anyone down a ravine.
+        const stand = p.floorY > -5 ? Math.max(0, p.floorY) : this.camLift / 0.75;
+        this.camLift = (this.camLift ?? 0) + (stand * 0.75 - (this.camLift ?? 0)) * Math.min(1, dt * 3.2);
+        const lift = this.camLift;
+        this.camera.position.set(this.camX + sx, 4.6 + lift + sy, 13.0);
+        this.camera.lookAt(this.camX + sx * 0.4, 1.5 + lift, -0.5);
+        this.camera.updateMatrixWorld();
+        this.lightFocus.set(p.pos.x, 1.2 + lift, p.pos.z);
+        this.heroLight.intensity = 85 * ((this.world.env && this.world.env.heroLight) ?? 1);
+        this.heroLight.position.set(p.pos.x + (p.facingRight ? 1.2 : -1.2), 3.4 + lift / 0.75, p.pos.z + 5.2);
     }
 
-    updatePlayerHud() {
-        if (!this.player) return;
-        const heroDef = HEROES[this.selectedHeroIdx];
-        this.ui.heroPortrait.src = heroDef.portrait;
-        this.ui.heroName.textContent = heroDef.name;
-        this.ui.heroLives.textContent = `❤ ×${this.player.lives}`;
-        const pct = Math.max(0, Math.min(100, (this.player.hp / this.player.maxHp) * 100));
-        this.ui.hpFill.style.width = `${pct}%`;
-        const bars = (this.player.hp / ENERGY_PER_BAR).toFixed(1).replace(/\.0$/, '');
-        this.ui.hpText.textContent = `${bars}/5 BARS (${Math.ceil(this.player.hp)})`;
-        this.ui.scoreVal.textContent = this.score.toLocaleString();
-
-        const nextTier = getHeroMagicTier(heroDef, this.player.potions);
-        this.ui.magicLabel.textContent = nextTier
-            ? `${heroDef.magicName} • ${nextTier.damage} DMG (1✦) [D]`
-            : `NO MAGIC MARBLES [D]`;
-
-        this.ui.potionRow.innerHTML = '';
-        for (let i = 0; i < this.player.maxPotions; i++) {
-            const gem = document.createElement('span');
-            gem.className = `potion-gem ${i < this.player.potions ? 'filled' : ''}`;
-            this.ui.potionRow.appendChild(gem);
-        }
+    /** Stereo position for a sound at world x, relative to the camera. */
+    panAt(x) {
+        return clamp((x - this.camX) / 9, -1, 1) * 0.75;
     }
 
-    updateWorldHpBars() {
-        const w = window.innerWidth;
-        const h = window.innerHeight;
-        // Update hero speech bubble projection right over the champion's head
-        if (this.ui.speechBubble && this.heroSpeechTimer > 0 && this.player) {
-            this.heroSpeechTimer -= 0.016;
-            if (this.heroSpeechTimer <= 0) {
-                this.ui.speechBubble.classList.add('hidden');
-            } else {
-                this.projVec.copy(this.player.pos);
-                this.projVec.y += 2.85;
-                this.projVec.project(this.camera);
-                const sx = (this.projVec.x * 0.5 + 0.5) * w;
-                const sy = (-this.projVec.y * 0.5 + 0.5) * h;
-                this.ui.speechBubble.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -100%)`;
+    syncHud() {
+        const p = this.player;
+        if (!p) return;
+        const hud = this.hud;
+        hud.setHealth(p.hp, p.maxHp);
+        hud.setValor(this.valor, VALOR_MAX, ART_LEVELS, this.artCooldown > 0);
+        hud.setArrows(Number.isFinite(p.arrows) ? p.arrows : null, this.hero.arrowsPerStage || 0, p.bowStowed);
+        hud.setScore(this.score);
+        hud.setCaptives(this.captivesFreed, this.rescueTally());
+        hud.setCaravan(this.caravan, p.pos.x);
+        hud.setCombo(this.comboCount);
+        if (this.bossEnemy) {
+            // One bar for the whole boss party, so the Twin Reavers share it.
+            let hp = 0;
+            let maxHp = 0;
+            let enraged = false;
+            for (const f of this.bossFoes) {
+                hp += Math.max(0, f.hp);
+                maxHp += f.maxHp;
+                if (f.enraged && f.isAlive()) enraged = true;
             }
+            const r = maxHp > 0 ? hp / maxHp : 0;
+            hud.setBossHealth(r);
+            // Stolen health refills the bar, but a phase once reached stays reached.
+            this.bossPhaseShown = Math.max(this.bossPhaseShown, r <= 0.3 ? 3 : r <= 0.62 ? 2 : 1);
+            hud.setBossPhase(this.bossPhaseShown, enraged);
         }
 
-        for (const [enemy, refs] of this.hpBarEls.entries()) {
-            const isBird = enemy instanceof SkyFirebird;
-            const isDog = enemy instanceof WildDog3D;
-            if (((isBird || isDog) && !enemy.alive) || (!isBird && !isDog && (enemy.state === 'DEAD' || enemy.state === 'RUN_AWAY'))) {
-                refs.wrap.style.display = 'none';
-                continue;
-            }
-            this.projVec.copy(enemy.pos);
-            this.projVec.y += isBird ? 0.95 : isDog ? 1.45 : enemy.isBoss || enemy.role === 'mini_boss' ? 2.95 : 2.35;
-            this.projVec.project(this.camera);
-            if (this.projVec.z > 1 || this.projVec.x < -1.1 || this.projVec.x > 1.1) {
-                refs.wrap.style.display = 'none';
-                continue;
-            }
-            const sx = (this.projVec.x * 0.5 + 0.5) * w;
-            const sy = (-this.projVec.y * 0.5 + 0.5) * h;
-            refs.wrap.style.display = 'block';
-            refs.wrap.style.transform = `translate(${sx - 44}px, ${sy - 20}px)`;
-            if (isBird) {
-                refs.nameEl.textContent = '🔥 Sky Firebird (JUMP!)';
-                refs.fill.style.width = `${Math.max(0, (enemy.hp / enemy.maxHp) * 100)}%`;
-            } else if (isDog) {
-                refs.nameEl.textContent = enemy.isHellhound ? '🔥 Hellhound' : '🐺 Wild Dog';
-                refs.fill.style.width = `${Math.max(0, (enemy.hp / enemy.maxHp) * 100)}%`;
-            } else if (enemy.role === 'thief') {
-                const icon = enemy.drop === 'food' ? '🍖' : '✦';
-                refs.nameEl.textContent = `${enemy.name} ${icon}×${enemy.itemCount}`;
-                refs.fill.style.width = `${Math.min(100, (enemy.itemCount / 3) * 100)}%`;
-            } else {
-                refs.fill.style.width = `${Math.max(0, (enemy.hp / enemy.maxHp) * 100)}%`;
-            }
-        }
-    }
-
-    updateBossBar() {
-        const boss = this.enemies.find((e) => (e.isBoss || e.role === 'mini_boss') && e.state !== 'DEAD');
-        if (!boss) {
-            this.ui.bossBox.classList.add('hidden');
-            return;
-        }
-        this.ui.bossBox.classList.remove('hidden');
-        const guarded = this.getBossMinHpFloor(boss) > 0;
-        this.ui.bossName.textContent = guarded ? `${boss.name}  (GUARDED)` : boss.name;
-        this.ui.bossFill.style.width = `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%`;
+        const ents = this.barEntities;
+        ents.length = 0;
+        for (const e of this.enemies) ents.push(e);
+        for (const d of this.wildDogs) ents.push(d);
+        for (const b of this.skyBirds) ents.push(b);
+        hud.updateBars(ents, this.camera);
     }
 }
 
-window.addEventListener('DOMContentLoaded', () => {
-    try {
-        window.__goldenAxe = new GoldenAxeWebGame();
-    } catch (err) {
-        console.error('Golden Axe init error:', err);
-        const lbl = document.getElementById('loading-label');
-        if (lbl) lbl.textContent = `Init error: ${err.message}`;
-    }
-});
+const game = new Game();
+window.__ziklag = game;

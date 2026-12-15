@@ -1,25 +1,39 @@
 import * as THREE from 'three';
+import { VirtualLight } from './render/lights.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { ROAD_MIN_Z, ROAD_MAX_Z } from './world.js';
+import { withRetry } from './loadRetry.js';
+
+// Built by tools/dog-bake from the generated sculpts: nose to +Z, paws on y = 0, the wolf's clips on board.
+const DOG_MODELS = {
+    dire: 'assets/models/WarHound_Meshy.glb',
+    hellhound: 'assets/models/Hellhound_Meshy.glb',
+};
+// Coats within a pack, multiplied over the skin so no two hounds look cut from one mould.
+const WAR_COATS = [0xffffff, 0xc9bdb2, 0xffe2c4, 0x9c9390];
+const DEATH_TIME = 2.3;   // fall, lie a moment, then sink away
+const SINK_TIME = 0.6;
+const EMBER_GLOW = 2.1;
+const AURA_LIGHT = 2.6;
 
 const dogLoader = new GLTFLoader();
+let coatTurn = 0;
 const cachedDogGltfs = new Map();
 const dogLoadPromises = new Map();
 
 export function preloadWildDogModels() {
-    const urls = ['assets/models/Husky.glb', 'assets/models/Wolf.glb'];
+    const urls = Object.values(DOG_MODELS);
     return Promise.all(
         urls.map((url) => {
             if (cachedDogGltfs.has(url)) return Promise.resolve(cachedDogGltfs.get(url));
             if (!dogLoadPromises.has(url)) {
-                dogLoadPromises.set(
-                    url,
-                    dogLoader.loadAsync(url).then((gltf) => {
-                        cachedDogGltfs.set(url, gltf);
-                        return gltf;
-                    })
-                );
+                const pending = withRetry(() => dogLoader.loadAsync(url)).then((gltf) => {
+                    cachedDogGltfs.set(url, gltf);
+                    return gltf;
+                });
+                dogLoadPromises.set(url, pending);
+                pending.catch(() => { if (dogLoadPromises.get(url) === pending) dogLoadPromises.delete(url); });
             }
             return dogLoadPromises.get(url);
         })
@@ -44,18 +58,15 @@ function getDogShadowTexture() {
 }
 
 /**
- * Refined Rigged & Fully Animated 3D Wild War Dog / Shadow Hellhound:
- * - Uses real CC0 Quaternius skinned 3D `Husky.glb` (Wild War Dog) & `Wolf.glb` (Shadow Hellhound)
- *   with genuine multi-bone `Gallop`, `Gallop_Jump`, `Attack`, `Idle`, `HitReact`, and `Death` clips!
- * - Auto-normalizes canine shoulder height (~1.05–1.20m) & verifies exact Head->Tail nose-first facing
- * - Adds spiked war-collar/hellfire eyes & soft ground contact shadow
- * - Killable via arrows, melee combos, 360° whirlwind, or Hero Magic!
+ * The horde's hounds: a scarred mastiff in spiked collar and harness (War Dog) and a gaunt,
+ * ember-cracked thing from the burning tombs (Shadow Hellhound).
+ * They run the hero down, coil, pounce, and fall to arrows, blades, whirlwind or magic.
  */
 export class WildDog3D {
     constructor(startX, startZ, variant = 'dire') {
         this.variant = variant; // 'dire' | 'hellhound'
         this.isHellhound = variant === 'hellhound';
-        this.modelUrl = this.isHellhound ? 'assets/models/Wolf.glb' : 'assets/models/Husky.glb';
+        this.modelUrl = this.isHellhound ? DOG_MODELS.hellhound : DOG_MODELS.dire;
         this.name = this.isHellhound ? 'Shadow Hellhound' : 'Wild War Dog';
         this.maxHp = this.isHellhound ? 28 : 22;
         this.hp = this.maxHp;
@@ -84,12 +95,14 @@ export class WildDog3D {
         this.currentAnimName = '';
         this.dogMaterials = [];
         this.modelReady = false;
+        this.emberTime = Math.random() * 10;
         this.currentYaw = -Math.PI / 2;
         this.bodyGroup.rotation.y = this.currentYaw;
 
         if (this.isHellhound) {
-            const aura = new THREE.PointLight(0xff3014, 14, 7.5, 1.75);
-            aura.position.set(0, 0.95, 0.35);
+            // Held under the belly: it warms the legs and the road without burning a spot on the back.
+            const aura = new VirtualLight(0xff5a1c, AURA_LIGHT, 5.5, 1.75);
+            aura.position.set(0, 0.3, 0.1);
             this.bodyGroup.add(aura);
             this.auraLight = aura;
         }
@@ -128,84 +141,35 @@ export class WildDog3D {
         const wrapper = new THREE.Group();
         wrapper.add(clone);
 
-        // Compute exact unscaled bounding box to normalize canine stature cleanly (~1.05m dire, ~1.20m hellhound)
+        // Height to the ear tips, a little different from hound to hound
         clone.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(clone);
-        const size = new THREE.Vector3();
-        box.getSize(size);
-        const targetHeight = this.isHellhound ? 1.18 : 1.04;
-        const uniformScale = size.y > 0.01 ? targetHeight / size.y : 0.42;
-        clone.scale.setScalar(uniformScale);
+        const size = new THREE.Box3().setFromObject(clone).getSize(new THREE.Vector3());
+        const height = (this.isHellhound ? 1.38 : 1.16) * (0.96 + Math.random() * 0.08);
+        clone.scale.setScalar(height / size.y);
 
-        // Snap paws flush onto y = 0 and center horizontally
-        clone.updateMatrixWorld(true);
-        const box2 = new THREE.Box3().setFromObject(clone);
-        const center2 = new THREE.Vector3();
-        box2.getCenter(center2);
-        clone.position.set(-center2.x, -box2.min.y, -center2.z);
-
-        // Mathematically verify Head vs Tail world Z so nose ALWAYS points along +Z!
-        let headBone = null;
-        let tailBone = null;
-        clone.traverse((obj) => {
-            if (obj.isBone) {
-                const nm = obj.name.toLowerCase();
-                if (nm === 'head' || nm === 'head_end') headBone = headBone || obj;
-                if (nm === 'tail4' || nm === 'tail1') tailBone = tailBone || obj;
-            }
-        });
-        if (headBone && tailBone) {
-            clone.updateMatrixWorld(true);
-            const vh = new THREE.Vector3();
-            const vt = new THREE.Vector3();
-            headBone.getWorldPosition(vh);
-            tailBone.getWorldPosition(vt);
-            if (vh.z < vt.z) {
-                wrapper.rotation.y = Math.PI;
-            }
-        }
-
-        // Enhance PBR fur & dark-fantasy Hellhound crimson/charcoal shading + glowing eyes!
+        const coat = new THREE.Color(this.isHellhound ? 0xffffff : WAR_COATS[coatTurn++ % WAR_COATS.length]);
         clone.traverse((obj) => {
             if (!obj.isMesh) return;
             obj.castShadow = true;
             obj.receiveShadow = true;
             obj.frustumCulled = false;
 
-            const upgradeMat = (orig) => {
-                const m = orig.clone();
-                if (this.isHellhound) {
-                    if (m.color) m.color.multiply(new THREE.Color(0x3a262c));
-                    if (m.emissive) {
-                        m.emissive.setHex(0x380806);
-                        m.emissiveIntensity = 0.52;
-                    }
-                    if (m.roughness !== undefined) m.roughness = 0.62;
-                } else {
-                    if (m.color) m.color.multiply(new THREE.Color(0xb89678));
-                    if (m.roughness !== undefined) m.roughness = 0.72;
-                }
-                m.envMapIntensity = 1.05;
-                this.dogMaterials.push({
-                    mat: m,
-                    baseEmissive: m.emissive ? m.emissive.clone() : new THREE.Color(0),
-                    baseEmissiveInt: m.emissiveIntensity ?? 0,
-                });
-                return m;
-            };
-
-            if (Array.isArray(obj.material)) obj.material = obj.material.map(upgradeMat);
-            else if (obj.material) obj.material = upgradeMat(obj.material);
+            const m = obj.material.clone();
+            m.color.copy(coat);
+            m.roughness = this.isHellhound ? 0.66 : 0.8;
+            m.envMapIntensity = 1.05;
+            if (m.map) m.map.anisotropy = 4;
+            // Only the hellhound has a glow map; the war dog's skin gives off nothing.
+            m.emissive.setHex(m.emissiveMap ? 0xffffff : 0x000000);
+            m.emissiveIntensity = m.emissiveMap ? EMBER_GLOW : 0;
+            obj.material = m;
+            this.dogMaterials.push({ mat: m, baseColor: coat.clone(), hasEmbers: !!m.emissiveMap });
         });
 
         this.bodyGroup.add(wrapper);
 
-        // Wire all built-in skeletal canine animations (`Gallop`, `Gallop_Jump`, `Attack`, `Death`, `Idle`, `HitReact`)
         this.mixer = new THREE.AnimationMixer(clone);
-        for (const clip of gltf.animations || []) {
-            const short = clip.name.includes('|') ? clip.name.split('|').pop() : clip.name;
-            this.actions.set(short, this.mixer.clipAction(clip));
-        }
+        for (const clip of gltf.animations) this.actions.set(clip.name, this.mixer.clipAction(clip));
 
         this.playAnim(this.alive ? 'Gallop' : 'Death', this.alive, 1.35, 0.0);
         this.mixer.update(Math.random() * 0.4);
@@ -234,8 +198,40 @@ export class WildDog3D {
         this.currentAnimName = name;
     }
 
+    /** Embers breathe while the hound lives, flare when it is struck or about to spring, and die with it. */
+    updateSkin(dt) {
+        this.emberTime += dt;
+        if (this.hitFlashTimer > 0) this.hitFlashTimer -= dt;
+        const lit = this.hitFlashTimer > 0;
+        const t = this.emberTime;
+        let glow = 1 + Math.sin(t * 2.6) * 0.16 + Math.sin(t * 11.3) * 0.07;
+        if (this.state === 'TELEGRAPH' || this.state === 'POUNCE') glow *= 1.6;
+        if (lit) glow *= 1.8;
+        if (!this.alive) glow *= Math.max(0, Math.min(1, (this.stateTimer - SINK_TIME) / (DEATH_TIME - SINK_TIME)));
+        for (const { mat, baseColor, hasEmbers } of this.dogMaterials) {
+            mat.color.copy(baseColor);
+            if (hasEmbers) {
+                if (lit) mat.color.setRGB(6, 2.2, 1.6);   // near-black hide: brighten the skin itself
+                mat.emissiveIntensity = EMBER_GLOW * glow;
+            } else {
+                mat.emissive.setHex(lit ? 0xcc3018 : 0x000000);
+                mat.emissiveIntensity = lit ? 0.7 : 0;
+            }
+        }
+        if (this.auraLight) this.auraLight.intensity = AURA_LIGHT * glow;
+    }
+
     isHittable() {
         return this.alive && this.state !== 'DEAD';
+    }
+
+    /** Its master is dead: it makes off toward `dir` (1 or -1) and does not turn again. */
+    flee(dir) {
+        if (!this.alive) return;
+        this.state = 'FLEE';
+        this.facingRight = dir > 0;
+        this.vel.set(0, 0, 0);
+        this.playAnim('Gallop', true, 1.7, 0.1);
     }
 
     takeDamage(amount, knockDirX, heavy = false) {
@@ -249,7 +245,7 @@ export class WildDog3D {
         if (this.hp <= 0) {
             this.alive = false;
             this.state = 'DEAD';
-            this.stateTimer = 1.35;
+            this.stateTimer = DEATH_TIME;
             this.playAnim('Death', false, 1.25, 0.06);
             return true;
         }
@@ -273,35 +269,19 @@ export class WildDog3D {
         if (this.removed) return;
         if (this.mixer) this.mixer.update(dt);
 
-        // Flash bright crimson/white on hit
-        if (this.hitFlashTimer > 0) {
-            this.hitFlashTimer -= dt;
-            const lit = this.hitFlashTimer > 0;
-            for (const item of this.dogMaterials) {
-                if (!item.mat.emissive) continue;
-                if (lit) {
-                    item.mat.emissive.setHex(0xcc3018);
-                    item.mat.emissiveIntensity = 1.25;
-                } else {
-                    item.mat.emissive.copy(item.baseEmissive);
-                    item.mat.emissiveIntensity = item.baseEmissiveInt;
-                }
-            }
-        }
+        this.updateSkin(dt);
 
-        // Death animation & clean fade-out
+        // Fall, lie there, then sink into the ground
         if (this.state === 'DEAD') {
             this.stateTimer -= dt;
             this.vel.y -= 18 * dt;
             this.pos.x += this.vel.x * dt;
             this.pos.y = Math.max(0, this.pos.y + this.vel.y * dt);
             this.vel.x *= Math.pow(0.06, dt);
-            this.bodyGroup.position.y = this.pos.y;
+            const sunk = Math.max(0, Math.min(1, 1 - this.stateTimer / SINK_TIME));
+            this.bodyGroup.position.y = this.pos.y - sunk * sunk * 0.6;
+            this.shadow.material.opacity = 1 - sunk;
             this.root.position.set(this.pos.x, 0, this.pos.z);
-            if (this.stateTimer <= 0.35) {
-                const s = Math.max(0.01, this.stateTimer / 0.35);
-                this.root.scale.setScalar(s);
-            }
             if (this.stateTimer <= 0) this.removed = true;
             return;
         }
@@ -325,14 +305,15 @@ export class WildDog3D {
             this.stateTimer -= dt;
             this.facingRight = dx >= 0;
             this.vel.set(0, 0, 0);
-            this.playAnim('Idle_2_HeadLow', true, 1.4, 0.08);
             if (this.stateTimer <= 0) {
                 this.state = 'POUNCE';
                 this.stateTimer = 0.44;
                 this.pounceHitApplied = false;
                 const dir = this.facingRight ? 1 : -1;
                 this.vel.set(dir * 9.8, 4.3, Math.max(-2.2, Math.min(2.2, dz * 2.0)));
-                this.playAnim('Attack', false, 1.65, 0.05);
+                // the coil has already begun the bite; let it go at full speed
+                if (this.currentAnimName === 'Attack') this.currentAction.setEffectiveTimeScale(1.65);
+                else this.playAnim('Attack', false, 1.65, 0.05);
             }
         } else if (this.state === 'POUNCE') {
             this.stateTimer -= dt;
@@ -355,8 +336,12 @@ export class WildDog3D {
                 this.vel.set(0, 0, 0);
                 this.state = 'COOLDOWN';
                 this.stateTimer = 0.55 + Math.random() * 0.35;
-                this.playAnim('Idle', true, 1.2, 0.10);
+                this.playAnim('Idle_2_HeadLow', true, 1.2, 0.14);
+                if (this.currentAction) this.currentAction.time = 1.3;   // straight into the lowered, snarling head
             }
+        } else if (this.state === 'FLEE') {
+            this.pos.x += (this.facingRight ? 1 : -1) * this.speed * 1.6 * dt;
+            this.pos.y = Math.max(0, this.pos.y - 6 * dt);
         } else if (this.state === 'COOLDOWN') {
             this.stateTimer -= dt;
             this.facingRight = dx >= 0;
@@ -365,7 +350,7 @@ export class WildDog3D {
                 this.playAnim('Gallop', true, 1.35, 0.08);
             }
         } else {
-            // CHASE: full multi-bone Gallop straight toward player!
+            // CHASE: gallop straight at the player
             this.facingRight = dx >= 0;
             const absDx = Math.abs(dx);
             const absDz = Math.abs(dz);
@@ -373,6 +358,7 @@ export class WildDog3D {
                 this.state = 'TELEGRAPH';
                 this.stateTimer = 0.34;
                 this.pendingBark = true;
+                this.playAnim('Attack', false, 1.25, 0.08);   // rears back and coils before the spring
             } else {
                 const tx = dx - Math.sign(dx || 1) * 1.65;
                 const dist = Math.hypot(tx, dz) || 1;
@@ -384,8 +370,8 @@ export class WildDog3D {
             }
         }
 
-        // Clamp within combat road bounds
-        this.pos.x = Math.max(minX - 1.5, Math.min(maxX + 1.5, this.pos.x));
+        // Clamp within combat road bounds (one that is running away leaves them)
+        if (this.state !== 'FLEE') this.pos.x = Math.max(minX - 1.5, Math.min(maxX + 1.5, this.pos.x));
         this.pos.z = Math.max(ROAD_MIN_Z, Math.min(ROAD_MAX_Z, this.pos.z));
         this.bodyGroup.position.y = this.pos.y;
 

@@ -1,0 +1,509 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"/vendor/three/three.module.js","three/addons/":"/vendor/three/addons/"}}</script>
+</head><body>
+<script type="module">
+// Turns the generated Kael model into a true Mixamo-style character, so the game can treat it like its other heroes:
+//   1. puts the arm bones back in one chain and hands their skin back to them, and lays three twist joints
+//      along each upper arm, so that an arm turning about its own length does not wring the shoulder,
+//   2. lets the four fingers close together on the one finger chain the rig has, gives each hand the thumb
+//      joints the rig lacks, and hangs the kilt from the belt: it followed both thighs at once and the
+//      shins as well, which crushed and dragged its panels into spikes,
+//   3. lays the limbs in the T-pose the game's clips start from, and makes that the model's own rest pose,
+//   4. turns every bone the way the matching bone of the clips' skeleton is turned at rest.
+// Posts the new bones, bind matrices and vertex data; bake.mjs (which opens this page) writes them into the GLB.
+// The finger and thumb measurements in step 2 belong to this one model: measure again for another.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { MixamoAnimRetargeter } from '/src/animRetarget.js';
+
+const post = (p, body) => fetch(p, { method: 'POST', body });
+const log = (...a) => post('/__log', a.map((x) => typeof x === 'string' ? x : JSON.stringify(x)).join(' '));
+window.addEventListener('error', (e) => log('ERROR', e.message, e.filename + ':' + e.lineno));
+window.addEventListener('unhandledrejection', (e) => log('REJECT', String(e.reason && e.reason.stack || e.reason)));
+const q = new URLSearchParams(location.search);
+const norm = (n) => MixamoAnimRetargeter.normalizeBoneName(n);
+const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z), Q = () => new THREE.Quaternion();
+const r3 = (v) => v.toArray().map((x) => +x.toFixed(3));
+const deg = THREE.MathUtils.radToDeg;
+const b64 = (typed) => { const u = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+
+// --- The rest pose the game's clips are made for. The game reads each bone's own rotation and nothing above
+// the hips, so the pose is built the same way: from the hips down. ---
+const fbx = await new FBXLoader().loadAsync('/assets/anims/' + (q.get('src') || 'Great_Sword_Idle') + '.fbx');
+const S = new Map();
+let srcHips = null;
+fbx.traverse((o) => { if (o.isBone && norm(o.name) === 'hips' && !srcHips) srcHips = o; });
+(function walk(bone, pq, pp) {
+    const bq = pq.clone().multiply(bone.quaternion);
+    const bp = pp.clone().add(bone.position.clone().applyQuaternion(pq));
+    S.set(norm(bone.name), { q: bq, p: bp, local: bone.quaternion.clone() });
+    for (const c of bone.children) if (c.isBone) walk(c, bq, bp);
+})(srcHips, Q(), V());
+const dirS = (a, b) => S.get(b).p.clone().sub(S.get(a).p).normalize();
+log('source: bones', S.size, 'hips rotation', S.get('hips').local.toArray().map((x) => +x.toFixed(4)), 'hips height', srcHips.position.y.toFixed(2));
+log('source directions: L upper arm', r3(dirS('leftarm', 'leftforearm')), 'L forearm', r3(dirS('leftforearm', 'lefthand')), 'L hand', r3(dirS('lefthand', 'lefthandmiddle1')),
+    'L thumb', r3(dirS('lefthandthumb1', 'lefthandthumb2')), r3(dirS('lefthandthumb2', 'lefthandthumb3')), r3(dirS('lefthandthumb3', 'lefthandthumb4')),
+    'L thigh', r3(dirS('leftupleg', 'leftleg')), 'L shin', r3(dirS('leftleg', 'leftfoot')), 'L foot', r3(dirS('leftfoot', 'lefttoebase')));
+
+// --- The generated model ---
+const gltf = await new GLTFLoader().loadAsync(q.get('file') || '/assets/concepts/Kael_Meshy_raw.glb');
+const model = gltf.scene;
+let mesh = null;
+const B = {};
+const allBones = [];
+// node names as the file has them (the loader strips the colon)
+const origName = new Map();
+await Promise.all(gltf.parser.json.nodes.map(async (n, i) => { origName.set(await gltf.parser.getDependency('node', i), n.name); }));
+model.traverse((o) => { if (o.isSkinnedMesh) mesh = o; if (o.isBone) { B[norm(o.name)] = o; allBones.push(o); } });
+model.updateMatrixWorld(true);
+const wp = (b) => b.getWorldPosition(V());
+const wq = (b) => b.getWorldQuaternion(Q());
+const setWorldQ = (b, target) => { b.quaternion.copy(wq(b.parent).invert().multiply(target)); b.updateMatrixWorld(true); };
+const setWorldP = (b, target) => { b.position.copy(b.parent.worldToLocal(target.clone())); b.updateMatrixWorld(true); };
+const sk = mesh.skeleton, geo = mesh.geometry;
+const pos = geo.attributes.position, nor = geo.attributes.normal, si = geo.attributes.skinIndex, sw = geo.attributes.skinWeight;
+const jointOf = (b) => sk.bones.indexOf(b);
+const rebind = () => { model.updateMatrixWorld(true); sk.bones.forEach((b, i) => sk.boneInverses[i].copy(b.matrixWorld).invert()); };
+log('model: vertices', pos.count, 'joints', sk.bones.length, 'bones', allBones.length, 'named', allBones.filter((b) => origName.has(b)).length, 'root', origName.get(B.hips.parent));
+
+// 1. One arm chain per side: collar -> upper arm -> forearm -> hand.
+const rename = new Map();
+for (const [side, Side, arm, fore] of [['left', 'Left', 'bone030', 'bone029'], ['right', 'Right', 'bone035', 'bone034']]) {
+    B[side + 'shoulder'].attach(B[arm]);
+    B[fore].attach(B[side + 'hand']);
+    rename.set(B[arm], 'mixamorig:' + Side + 'Arm');
+    rename.set(B[fore], 'mixamorig:' + Side + 'ForeArm');
+    B[side + 'arm'] = B[arm]; B[side + 'forearm'] = B[fore];
+    model.updateMatrixWorld(true);
+}
+
+const readWeights = (i) => { const w = new Map(); for (let k = 0; k < 4; k++) { const wt = sw.getComponent(i, k); if (wt > 0) { const j = si.getComponent(i, k); w.set(j, (w.get(j) || 0) + wt); } } return w; };
+// Keeps the four heaviest and makes them add up to one.
+const writeWeights = (i, w) => {
+    const top = [...w.entries()].filter((e) => e[1] > 1e-5).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const sum = top.reduce((t, e) => t + e[1], 0);
+    for (let k = 0; k < 4; k++) { si.setComponent(i, k, top[k] ? top[k][0] : 0); sw.setComponent(i, k, top[k] ? top[k][1] / sum : 0); }
+};
+
+// The collar bone held much of the arm's skin. In this T-pose the arm lies along X, so that share goes to
+// upper arm, forearm and hand by position.
+{
+    const jx = (n) => Math.abs(wp(B[n]).x);
+    const sides = {};
+    for (const s of ['left', 'right']) sides[s] = { shoulder: jointOf(B[s + 'shoulder']), arm: jointOf(B[s + 'arm']), fore: jointOf(B[s + 'forearm']), hand: jointOf(B[s + 'hand']), xa: jx(s + 'arm'), xe: jx(s + 'forearm'), xw: jx(s + 'hand') };
+    let changed = 0;
+    for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        if (pos.getY(i) < 1.25) continue;
+        const A = sides[x > 0 ? 'left' : 'right'], ax = Math.abs(x);
+        const w = readWeights(i);
+        const held = w.get(A.shoulder) || 0;
+        const leave = held * smooth(A.xa - 0.03, A.xa + 0.11, ax);
+        if (leave < 1e-4) continue;
+        const toHand = smooth(A.xw - 0.03, A.xw + 0.03, ax);
+        const toArm = 1 - smooth(A.xe - 0.045, A.xe + 0.045, ax);
+        const toFore = Math.max(0, 1 - toArm - toHand);
+        w.set(A.shoulder, held - leave);
+        for (const [j, share] of [[A.arm, toArm], [A.fore, toFore], [A.hand, toHand]]) if (share > 0) w.set(j, (w.get(j) || 0) + leave * share);
+        writeWeights(i, w);
+        changed++;
+    }
+    log('arm vertices reweighted', changed);
+}
+
+// 1b. Twist joints. In the game's clips an upper arm turns up to 135 degrees about its own length (the cast,
+// the second attack, the spin, the cheer). With the whole arm on one bone, all of that turn fell on the ring
+// of skin at the shoulder and wrung it into a thin stem. Three more joints lie along each upper arm, children
+// of its bone, and the game (src/twistJoints.js) turns each back by its share of the bone's twist: all of it
+// at the shoulder, two thirds and one third further down. The arm's skin goes to them by how far along the
+// arm it lies, so the turn is spread from shoulder to elbow.
+const untwist = new Map();      // joint -> the share of its bone's twist that it undoes
+if (q.get('twist') !== '0') {
+    const shares = [1, 2 / 3, 1 / 3];
+    for (const [s, Side] of [['left', 'Left'], ['right', 'Right']]) {
+        const arm = B[s + 'arm'], from = wp(arm), span = wp(B[s + 'forearm']).sub(from), len2 = span.lengthSq();
+        const ladder = shares.map((share, k) => {
+            const b = new THREE.Bone();
+            b.name = 'mixamorig' + Side + 'ArmTwist' + (k + 1);
+            arm.add(b);
+            setWorldQ(b, wq(arm)); setWorldP(b, from.clone().addScaledVector(span, k / shares.length));
+            B[norm(b.name)] = b; allBones.push(b);
+            rename.set(b, 'mixamorig:' + Side + 'ArmTwist' + (k + 1));
+            sk.bones.push(b); sk.boneInverses.push(new THREE.Matrix4());
+            untwist.set(b, share);
+            return jointOf(b);
+        });
+        const armId = jointOf(arm);
+        ladder.push(armId);         // shoulder end ... elbow end: the bone itself carries the whole twist
+        let moved = 0;
+        const p = V();
+        for (let i = 0; i < pos.count; i++) {
+            const w = readWeights(i), held = w.get(armId) || 0;
+            if (held < 1e-4) continue;
+            p.fromBufferAttribute(pos, i);
+            const along = THREE.MathUtils.clamp(p.sub(from).dot(span) / len2, 0, 1) * shares.length;   // 0 at the shoulder joint, 3 at the elbow
+            const lo = Math.min(shares.length - 1, Math.floor(along)), f = along - lo;
+            w.delete(armId);
+            w.set(ladder[lo], (w.get(ladder[lo]) || 0) + held * (1 - f));
+            if (f > 0) w.set(ladder[lo + 1], (w.get(ladder[lo + 1]) || 0) + held * f);
+            writeWeights(i, w);
+            moved++;
+        }
+        log(s, 'arm: vertices shared out along the twist joints', moved);
+    }
+    rebind();
+}
+
+// Vertices at the same place (split only for the texture) count as one, and must end with the same weights.
+// place[i] is the place of vertex i, first[p] one vertex of place p, near[p] the places an edge away.
+const n = pos.count, place = new Int32Array(n), first = [];
+{
+    const seen = new Map();
+    for (let i = 0; i < n; i++) {
+        const k = pos.getX(i).toFixed(5) + ',' + pos.getY(i).toFixed(5) + ',' + pos.getZ(i).toFixed(5);
+        if (!seen.has(k)) { seen.set(k, first.length); first.push(i); }
+        place[i] = seen.get(k);
+    }
+}
+const near = first.map(() => new Set());
+{
+    const index = geo.index.array;
+    for (let t = 0; t < index.length; t += 3) for (let e = 0; e < 3; e++) { const a = place[index[t + e]], b = place[index[t + (e + 1) % 3]]; if (a !== b) { near[a].add(b); near[b].add(a); } }
+}
+
+// 2. The hands. The rig has one finger chain per hand, sitting in the palm, and no thumb joints at all.
+// The chain's joints move to the knuckle and the two finger joints and take the four fingers together, so
+// they close as one around a grip. Each thumb gets three joints of its own, named as the clips name them.
+// Measured on the mesh (left hand; the right mirrors it): knuckles at |x| 0.805, finger joints at 0.867 and
+// 0.904, tips at 0.936; the fingers lie at y 1.43-1.46, z -0.06-0.054. The thumb leaves the palm at
+// (0.749, 1.428, 0.053), bends at (0.788, 1.419, 0.083) and ends at (0.829, 1.410, 0.116); its first joint
+// goes inside the palm, at (0.710, 1.437, 0.023).
+const fingersOn = q.get('fingers') !== '0';
+if (fingersOn) {
+    const K = [0.805, 0.867, 0.904, 0.936], d = 0.013;
+    const webOn = q.get('web') !== '0', webReach = +(q.get('webreach') || 0.04), webSmooth = +(q.get('websmooth') || 12);
+    const T = [[0.710, 1.437, 0.023], [0.749, 1.428, 0.053], [0.788, 1.419, 0.083], [0.829, 1.410, 0.116]];
+    const distToSegment = (p, a, b) => { const ab = b.clone().sub(a); const t = THREE.MathUtils.clamp(p.clone().sub(a).dot(ab) / ab.lengthSq(), 0, 1); return p.distanceTo(a.clone().addScaledVector(ab, t)); };
+    for (const [s, Side, sx] of [['left', 'Left', 1], ['right', 'Right', -1]]) {
+        const hand = B[s + 'hand'];
+        const chain = [1, 2, 3, 4].map((k) => B[s + 'handmiddle' + k]);
+        // the thumb: three joints that carry skin, and an end marker
+        const tj = T.map(([x, y, z]) => V(sx * x, y, z));
+        const thumb = [];
+        tj.forEach((p, k) => {
+            const b = new THREE.Bone();
+            b.name = 'mixamorig' + Side + 'HandThumb' + (k + 1);
+            (k ? thumb[k - 1] : hand).add(b);
+            setWorldQ(b, Q()); setWorldP(b, p);
+            thumb.push(b); B[norm(b.name)] = b; allBones.push(b);
+            rename.set(b, 'mixamorig:' + Side + 'HandThumb' + (k + 1));
+            if (k < 3) { sk.bones.push(b); sk.boneInverses.push(new THREE.Matrix4()); }
+        });
+        const ids = [jointOf(hand), ...chain.map(jointOf)];
+        const tid = thumb.slice(0, 3).map(jointOf);
+        const axis = tj[3].clone().sub(tj[1]).normalize(), bend = tj[2].clone().sub(tj[1]).dot(axis);
+        let onFingers = 0, onThumb = 0, total = 0;
+        const p = V(), mine = [];
+        for (let i = 0; i < pos.count; i++) {
+            const w = readWeights(i);
+            let share = 0;
+            for (const j of ids) share += w.get(j) || 0;
+            if (share < 1e-4) continue;
+            total++;
+            p.fromBufferAttribute(pos, i);
+            const ax = p.x * sx;
+            // how much of this vertex is thumb: all of it on the thumb itself, part of it on the ball of the thumb
+            const ball = (1 - smooth(0.012, 0.040, distToSegment(p, tj[0], tj[1]))) * smooth(0.015, 0.040, p.z) * smooth(0.695, 0.725, ax);
+            const free = smooth(0.053, 0.063, p.z) * smooth(0.700, 0.730, ax) * (1 - smooth(0.836, 0.846, ax));
+            const th = Math.max(ball, free);
+            const along = p.clone().sub(tj[1]).dot(axis);
+            const t2 = smooth(-0.012, 0.012, along), t3 = smooth(bend - 0.010, bend + 0.010, along);
+            const a1 = smooth(K[0] - d, K[0] + d, ax), a2 = smooth(K[1] - d, K[1] + d, ax), a3 = smooth(K[2] - d, K[2] + d, ax);
+            for (const j of ids) w.delete(j);
+            const give = (j, x) => { if (x > 0) w.set(j, (w.get(j) || 0) + x); };
+            const f = share * (1 - th), t = share * th;
+            give(ids[0], f * (1 - a1)); give(ids[1], f * (a1 - a2)); give(ids[2], f * (a2 - a3)); give(ids[3], f * a3);
+            give(tid[0], t * (1 - t2)); give(tid[1], t * (t2 - t3)); give(tid[2], t * t3);
+            writeWeights(i, w);
+            if (th > 0.5) onThumb++; else if (a1 > 0.5) onFingers++;
+            mine.push(i);
+        }
+        // The web between thumb and forefinger. Its skin joined a thumb that swings a long way in a fist to a
+        // knuckle that hardly moves, across one row of triangles, and that row tore into a flap. The patch of
+        // skin close to both, measured along the surface, has its weights evened out, so the change from
+        // thumb to hand is spread over the whole patch.
+        let onWeb = 0;
+        if (webOn) {
+            const places = new Set(mine.map((i) => place[i]));
+            const shareOf = (i, set) => { let t = 0; for (let k = 0; k < 4; k++) if (set.has(si.getComponent(i, k))) t += sw.getComponent(i, k); return t; };
+            const at = (pl) => V().fromBufferAttribute(pos, first[pl]);
+            const surfaceDistance = (set) => {      // from the nearest place that mostly follows one of these joints
+                const dist = new Map(), queue = [];
+                for (const pl of places) if (shareOf(first[pl], set) > 0.5) { dist.set(pl, 0); queue.push(pl); }
+                while (queue.length) {
+                    const a = queue.shift(), da = dist.get(a), pa = at(a);
+                    for (const b of near[a]) {
+                        if (!places.has(b)) continue;
+                        const db = da + pa.distanceTo(at(b));
+                        if (db < webReach && db < (dist.has(b) ? dist.get(b) : Infinity)) { dist.set(b, db); queue.push(b); }
+                    }
+                }
+                return dist;
+            };
+            const fromThumb = surfaceDistance(new Set(tid)), fromFinger = surfaceDistance(new Set(ids.slice(1)));
+            const web = [...places].filter((pl) => fromThumb.has(pl) && fromFinger.has(pl));
+            const J = sk.bones.length;
+            const rowOf = (pl) => { const r = new Float32Array(J), i = first[pl]; for (let k = 0; k < 4; k++) r[si.getComponent(i, k)] += sw.getComponent(i, k); return r; };
+            const W = new Map();
+            for (const pl of web) { W.set(pl, rowOf(pl)); for (const k of near[pl]) if (!W.has(k)) W.set(k, rowOf(k)); }
+            for (let it = 0; it < webSmooth; it++) {
+                const next = new Map();
+                for (const pl of web) {
+                    const r = W.get(pl), mean = new Float32Array(J);
+                    for (const k of near[pl]) { const o = W.get(k); for (let j = 0; j < J; j++) mean[j] += o[j]; }
+                    const c = near[pl].size || 1, out = new Float32Array(J);
+                    for (let j = 0; j < J; j++) out[j] = 0.5 * r[j] + 0.5 * mean[j] / c;
+                    next.set(pl, out);
+                }
+                for (const [pl, r] of next) W.set(pl, r);
+            }
+            const inWeb = new Set(web);
+            for (const i of mine) {
+                if (!inWeb.has(place[i])) continue;
+                const r = W.get(place[i]), w = new Map();
+                for (let j = 0; j < J; j++) if (r[j] > 1e-4) w.set(j, r[j]);
+                writeWeights(i, w);
+            }
+            onWeb = web.length;
+        }
+        chain.forEach((b, k) => setWorldP(b, V(sx * K[k], 1.445, -0.004)));
+        log(s, 'hand: vertices', total, 'on the fingers', onFingers, 'on the thumb', onThumb, 'places in the web', onWeb);
+    }
+    rebind();   // nothing has moved the skin yet: the joints are only somewhere else now
+}
+
+// 2b. The kilt. The generator hung the panels between the legs on both thighs at once, so in a wide stance,
+// where the thighs turn opposite ways, a panel was crushed into a thin spike; and it hung the bottom of the
+// kilt partly on the shin bones, so a bent knee dragged the tatters with it.
+// The kilt is found as one patch: start at its top and spread through everything that is not skin-coloured,
+// stopping at the lower-leg gear. Inside the patch nothing follows a shin (the thigh takes that share), the
+// weights are evened out so that a tatter moves as one piece, and no place follows both thighs: what the
+// two thighs shared goes to the hips, so a panel between the legs hangs from the belt.
+if (q.get('kilt') !== '0') {
+    const uv = geo.attributes.uv, tex = mesh.material.map, img = tex.image;
+    const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+    const ctx = cv.getContext('2d', { willReadFrequently: true }); ctx.drawImage(img, 0, 0);
+    const px = ctx.getImageData(0, 0, cv.width, cv.height).data;
+    const isSkin = (i) => {
+        let u = uv.getX(i), v = uv.getY(i); u -= Math.floor(u); v -= Math.floor(v); if (tex.flipY) v = 1 - v;
+        const o = (Math.min(cv.height - 1, Math.floor(v * cv.height)) * cv.width + Math.min(cv.width - 1, Math.floor(u * cv.width))) * 4;
+        const r = px[o] / 255, g = px[o + 1] / 255, b = px[o + 2] / 255, mx = Math.max(r, g, b), dd = mx - Math.min(r, g, b);
+        if (dd < 1e-6) return false;
+        let h = (mx === r ? ((g - b) / dd) % 6 : mx === g ? (b - r) / dd + 2 : (r - g) / dd + 4) * 60; if (h < 0) h += 360;
+        return (h < 34 || h > 350) && dd / mx > 0.42 && mx > 0.40;
+    };
+    const thighFor = new Map();     // lower-leg joint -> the thigh that takes its share
+    for (const s of ['left', 'right']) for (const part of ['leg', 'foot', 'toebase', 'toeend']) if (B[s + part]) thighFor.set(jointOf(B[s + part]), jointOf(B[s + 'upleg']));
+    const shinWeight = (i) => { let w = 0; for (let k = 0; k < 4; k++) if (thighFor.has(si.getComponent(i, k))) w += sw.getComponent(i, k); return w; };
+    // a place is skin only if every vertex there is: at a texture seam one of them can pick up a stray colour
+    const skinPlace = new Uint8Array(first.length).fill(1);
+    for (let i = 0; i < n; i++) if (skinPlace[place[i]] && !isSkin(i)) skinPlace[place[i]] = 0;
+    const inBand = (pl) => { const y = pos.getY(first[pl]); return y > 0.38 && y < 1.0; };
+    const allowed = (pl) => inBand(pl) && !skinPlace[pl] && shinWeight(first[pl]) <= 0.5;
+    const inPatch = new Uint8Array(first.length), stack = [];
+    for (let pl = 0; pl < first.length; pl++) { const y = pos.getY(first[pl]); if (y > 0.86 && y < 0.96 && allowed(pl)) { inPatch[pl] = 1; stack.push(pl); } }
+    while (stack.length) { const pl = stack.pop(); for (const k of near[pl]) if (!inPatch[k] && allowed(k)) { inPatch[k] = 1; stack.push(k); } }
+    // islands: a few places the spread could not enter (a skin-coloured speck of the texture), wholly ringed
+    // by the patch, would keep their old weights and tear away from it. They join the patch.
+    let islands = 0;
+    {
+        const seenIsland = new Uint8Array(first.length);
+        for (let pl = 0; pl < first.length; pl++) {
+            if (!inPatch[pl]) continue;
+            for (const start of near[pl]) {
+                if (inPatch[start] || seenIsland[start] || !inBand(start)) continue;
+                const group = [start], queue = [start]; seenIsland[start] = 1;
+                let small = true;
+                while (queue.length) {
+                    const cur = queue.pop();
+                    for (const k of near[cur]) {
+                        if (inPatch[k] || seenIsland[k]) continue;
+                        if (!inBand(k) || group.length >= 24) { small = false; continue; }
+                        seenIsland[k] = 1; group.push(k); queue.push(k);
+                    }
+                }
+                if (small) { for (const k of group) inPatch[k] = 1; islands += group.length; }
+            }
+        }
+    }
+    const patch = []; for (let pl = 0; pl < first.length; pl++) if (inPatch[pl]) patch.push(pl);
+
+    const J = sk.bones.length;
+    const rowOf = (pl) => { const r = new Float32Array(J), i = first[pl]; for (let k = 0; k < 4; k++) r[si.getComponent(i, k)] += sw.getComponent(i, k); return r; };
+    const W = new Map();
+    for (const pl of patch) { W.set(pl, rowOf(pl)); for (const k of near[pl]) if (!W.has(k)) W.set(k, rowOf(k)); }
+    // the three helper bones under the hips never move, so their share is the hips' share
+    const hipsId = jointOf(B.hips), helpers = ['bone002', 'bone017', 'bone018'].map((nm) => jointOf(B[nm])).filter((j) => j >= 0);
+    let hadShin = 0;
+    for (const pl of patch) {
+        const r = W.get(pl);
+        let moved = 0;
+        for (const [shin, thigh] of thighFor) { moved += r[shin]; r[thigh] += r[shin]; r[shin] = 0; }
+        for (const h of helpers) { r[hipsId] += r[h]; r[h] = 0; }
+        if (moved > 0.02) hadShin++;
+    }
+    // one thigh at most: the share the two thighs had in common hangs from the hips instead
+    const leftThigh = jointOf(B.leftupleg), rightThigh = jointOf(B.rightupleg);
+    const oneThigh = () => {
+        let shared = 0;
+        for (const pl of patch) {
+            const r = W.get(pl), both = Math.min(r[leftThigh], r[rightThigh]);
+            if (both > 0.02) shared++;
+            r[leftThigh] -= both; r[rightThigh] -= both; r[hipsId] += 2 * both;
+        }
+        return shared;
+    };
+    log('kilt: places that followed both thighs', oneThigh());
+    // even out: each place moves halfway to the mean of its neighbours, twelve times; places outside the patch stay
+    for (let it = 0; it < +(q.get('kiltsmooth') || 12); it++) {
+        const next = new Map();
+        for (const pl of patch) {
+            const r = W.get(pl), mean = new Float32Array(J);
+            for (const k of near[pl]) { const o = W.get(k); for (let j = 0; j < J; j++) mean[j] += o[j]; }
+            const c = near[pl].size || 1, out = new Float32Array(J);
+            for (let j = 0; j < J; j++) out[j] = 0.5 * r[j] + 0.5 * mean[j] / c;
+            next.set(pl, out);
+        }
+        for (const [pl, r] of next) W.set(pl, r);
+    }
+    oneThigh();     // the evening-out mixes a little of both back in along the middle
+    let written = 0;
+    for (let i = 0; i < n; i++) {
+        if (!inPatch[place[i]]) continue;
+        const r = W.get(place[i]), w = new Map();
+        for (let j = 0; j < J; j++) if (r[j] > 1e-4) w.set(j, r[j]);
+        writeWeights(i, w);
+        written++;
+    }
+    log('kilt: places in the patch', patch.length, 'of', first.length, '; islands joined', islands, '; that followed a shin', hadShin, '; vertices rewritten', written);
+}
+
+// 3. Lay the limbs the way the clips' rest pose has them. Feet and hands keep the way they were made: flat and level.
+const turnTo = (b, c, want) => {
+    const have = wp(B[c]).sub(wp(B[b])).normalize();
+    setWorldQ(B[b], Q().setFromUnitVectors(have, want).multiply(wq(B[b])));
+    return +deg(have.angleTo(want)).toFixed(1);
+};
+for (const s of ['left', 'right']) {
+    const footQ = wq(B[s + 'foot']), handQ = wq(B[s + 'hand']);
+    const turned = [turnTo(s + 'upleg', s + 'leg', dirS(s + 'upleg', s + 'leg')), turnTo(s + 'leg', s + 'foot', dirS(s + 'leg', s + 'foot'))];
+    setWorldQ(B[s + 'foot'], footQ);
+    turned.push(turnTo(s + 'arm', s + 'forearm', dirS(s + 'arm', s + 'forearm')), turnTo(s + 'forearm', s + 'hand', dirS(s + 'forearm', s + 'hand')));
+    setWorldQ(B[s + 'hand'], handQ);   // the hand was made flat and level, as the clips' rest pose has it
+    if (fingersOn) for (const k of [1, 2, 3]) turned.push(turnTo(s + 'handthumb' + k, s + 'handthumb' + (k + 1), dirS(s + 'handthumb' + k, s + 'handthumb' + (k + 1))));
+    log(s, 'turned by (deg): thigh, shin, upper arm, forearm, three thumb joints', turned);
+}
+model.updateMatrixWorld(true);
+
+// Make that pose the model's own shape.
+{
+    const mats = sk.bones.map((b, i) => new THREE.Matrix4().multiplyMatrices(b.matrixWorld, sk.boneInverses[i]));
+    const blend = new THREE.Matrix4(), m3 = new THREE.Matrix3(), p = V();
+    const be = blend.elements;
+    for (let i = 0; i < pos.count; i++) {
+        be.fill(0);
+        for (let k = 0; k < 4; k++) {
+            const w = sw.getComponent(i, k);
+            if (!w) continue;
+            const me = mats[si.getComponent(i, k)].elements;
+            for (let e = 0; e < 16; e++) be[e] += me[e] * w;
+        }
+        p.fromBufferAttribute(pos, i).applyMatrix4(blend); pos.setXYZ(i, p.x, p.y, p.z);
+        m3.setFromMatrix4(blend);
+        p.fromBufferAttribute(nor, i).applyMatrix3(m3).normalize(); nor.setXYZ(i, p.x, p.y, p.z);
+    }
+    rebind();
+}
+
+// Feet on the ground.
+{
+    let minY = Infinity;
+    for (let i = 0; i < pos.count; i++) minY = Math.min(minY, pos.getY(i));
+    for (let i = 0; i < pos.count; i++) pos.setY(i, pos.getY(i) - minY);
+    B.hips.position.y -= minY;
+    rebind();
+    log('moved up by', (-minY).toFixed(4), 'hips height', wp(B.hips).y.toFixed(4));
+}
+
+// 4. Every bone turned the way the matching bone of the clips' skeleton is at rest; every joint stays where it is.
+{
+    const target = new Map();
+    for (const b of allBones) target.set(b, { p: wp(b), q: wq(b) });
+    const nameOf = (b) => rename.has(b) ? norm(rename.get(b)) : norm(b.name);
+    let mapped = 0;
+    for (const b of allBones) if (S.has(nameOf(b))) { target.get(b).q.copy(S.get(nameOf(b)).q); mapped++; }
+    const one = V(1, 1, 1), world = new THREE.Matrix4(), local = new THREE.Matrix4();
+    model.traverse((b) => {          // parents come before children
+        if (!b.isBone) return;
+        const t = target.get(b);
+        world.compose(t.p, t.q, one);
+        local.copy(b.parent.matrixWorld).invert().multiply(world);
+        local.decompose(b.position, b.quaternion, b.scale);
+        b.scale.set(1, 1, 1);
+        b.updateMatrix();
+        b.matrixWorld.multiplyMatrices(b.parent.matrixWorld, b.matrix);
+    });
+    rebind();
+    log('bones turned to the clip skeleton', mapped, 'of', allBones.length, 'left as they were:', allBones.filter((b) => !S.has(nameOf(b))).map((b) => b.name).join(' '));
+    // each of those bones should now rest exactly as its counterpart does, which is what the game's retargeting assumes
+    let worst = 0, worstName = '';
+    for (const b of allBones) {
+        if (!S.has(nameOf(b))) continue;
+        const a = deg(b.quaternion.angleTo(S.get(nameOf(b)).local));
+        if (a > worst) { worst = a; worstName = nameOf(b); }
+    }
+    log('largest difference between a bone rest rotation and its counterpart (deg)', worst.toFixed(4), worstName);
+}
+
+// The bind is the pose: skinning must give back the same vertices.
+{
+    model.updateMatrixWorld(true);
+    let worst = 0;
+    const p = V(), s = V(), m = new THREE.Matrix4();
+    for (let i = 0; i < pos.count; i += 7) {
+        s.set(0, 0, 0);
+        for (let k = 0; k < 4; k++) {
+            const w = sw.getComponent(i, k); if (!w) continue;
+            const j = si.getComponent(i, k);
+            m.multiplyMatrices(sk.bones[j].matrixWorld, sk.boneInverses[j]);
+            s.addScaledVector(p.fromBufferAttribute(pos, i).applyMatrix4(m), w);
+        }
+        worst = Math.max(worst, s.distanceTo(p.fromBufferAttribute(pos, i)));
+    }
+    log('largest skinning error at rest', worst.toExponential(2));
+}
+
+// --- Hand over ---
+const box = new THREE.Box3().setFromBufferAttribute(pos);
+// a bone is known by its name in the file; one this bake added, by the name it is given
+const nameIn = (o) => origName.get(o) || rename.get(o);
+const out = {
+    root: [nameIn(B.hips.parent), 'Armature'],
+    nodes: allBones.map((b) => ({ orig: nameIn(b), added: !origName.has(b), name: rename.get(b) || nameIn(b), parent: nameIn(b.parent), t: b.position.toArray(), r: b.quaternion.toArray(), extras: untwist.has(b) ? { untwist: untwist.get(b) } : undefined })),
+    joints: sk.bones.map(nameIn),
+    ibm: b64(new Float32Array(sk.boneInverses.flatMap((m) => m.elements))),
+    position: b64(Float32Array.from(pos.array)),
+    normal: b64(Float32Array.from(nor.array)),
+    joints0: b64(Uint8Array.from(si.array)),
+    weights0: b64(Float32Array.from(sw.array)),
+    count: pos.count,
+    min: box.min.toArray(), max: box.max.toArray(),
+};
+log('box', r3(box.min), r3(box.max), 'joints', out.joints.length);
+for (const n of ['hips', 'spine2', 'neck', 'head', 'leftarm', 'leftforearm', 'lefthand', 'lefthandmiddle1', 'lefthandthumb1', 'lefthandthumb2', 'lefthandthumb3', 'lefthandthumb4', 'leftupleg', 'leftleg', 'leftfoot', 'lefttoebase', 'rightfoot']) if (B[n]) log(' ', n, r3(wp(B[n])));
+await post('/__bake', JSON.stringify(out));
+</script>
+</body></html>

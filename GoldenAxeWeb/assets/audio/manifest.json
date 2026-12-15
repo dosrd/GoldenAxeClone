@@ -1,0 +1,46 @@
+{
+    "sfx": {
+        "swing": [
+            "sfx/swing_1.wav",
+            "sfx/swing_2.wav",
+            "sfx/swing_3.wav"
+        ],
+        "hit": [
+            "sfx/hit_1.wav",
+            "sfx/hit_2.wav",
+            "sfx/hit_3.wav"
+        ],
+        "hit_heavy": [
+            "sfx/hit_heavy_1.wav",
+            "sfx/hit_heavy_2.wav",
+            "sfx/hit_heavy_3.wav"
+        ],
+        "shield": [
+            "sfx/shield_1.wav",
+            "sfx/shield_2.wav",
+            "sfx/shield_3.wav"
+        ],
+        "death": [
+            "sfx/death_1.wav",
+            "sfx/death_2.wav",
+            "sfx/death_3.wav"
+        ],
+        "swing_heavy": [
+            "sfx/swing_heavy_1.wav",
+            "sfx/swing_heavy_2.wav",
+            "sfx/swing_heavy_3.wav"
+        ],
+        "arrow": [
+            "sfx/arrow_1.wav",
+            "sfx/arrow_2.wav",
+            "sfx/arrow_3.wav"
+        ]
+    },
+    "music": {
+        "march": {
+            "file": "music/march.mp3",
+            "loopStart": 20.49,
+            "loopEnd": 78.915
+        }
+    }
+}

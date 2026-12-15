@@ -1,0 +1,307 @@
+<!doctype html>
+<meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"/vendor/three/three.module.js","three/addons/":"/vendor/three/addons/"}}</script>
+<script type="module">
+// Run by bake.mjs, which says what this is for.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+// Which of the generator's bones is which; it names them differently on every dog.
+// body: pelvis to withers; neck: withers to skull; legs: [socket, knee or elbow, hock or wrist, paw, toe]
+const DOGS = {
+    WarHound: {
+        root: 'root',
+        pelvis: ['spine_07', 'hips'],
+        body: ['spine_02', 'spine2', 'spine_04', 'chest'],
+        neck: ['neck1', 'head'],
+        shoulders: ['clavicleL', 'clavicleR'],
+        tail: ['tail2', 'tail3', 'tail_03', 'tail_04'],
+        jaw: 'jaw_01',
+        legs: {
+            FrontL: ['frontUprL', 'frontLwrL', 'frontHorselinkL', 'frontFootL', 'frontToeL'],
+            FrontR: ['frontUprR', 'frontLwrR', 'frontHorselinkR', 'frontFootR', 'frontToeR'],
+            BackL: ['rearLegL_01', 'rearLwrL', 'rearHorselinkL', 'rearFootL', 'rearToeL'],
+            BackR: ['rearLegR_01', 'rearLwrR', 'rearHorselinkR', 'rearFootR', 'rearToeR'],
+        },
+    },
+    Hellhound: {
+        root: 'root',
+        pelvis: ['hips'],
+        body: ['spine1', 'spine2', 'spine_04', 'spine_05', 'chest'],
+        neck: ['neck_01', 'neck1', 'neck2', 'neck_04', 'head'],
+        shoulders: ['frontLegL_01', 'frontLegR_01'],
+        tail: ['tail_01', 'tail_02', 'tail1', 'tail_04', 'tail2', 'tail3', 'tail_07', 'tail4', 'tail_09', 'tail_10'],
+        jaw: 'jaw_01',
+        glow: true,
+        legs: {
+            FrontL: ['clavicleL', 'frontUprL', 'frontHorselinkL', 'frontFootL', 'frontToeL'],
+            FrontR: ['clavicleR', 'frontLwrR', 'frontHorselinkR', 'frontFootR', 'frontToeR'],
+            BackL: ['rearUprL', 'rearLwrL', 'rearHorselinkL', 'rearFootL', 'rearToeL'],
+            BackR: ['rearUprR', 'rearLwrR', 'rearHorselinkR', 'rearFootR', 'rearToeR'],
+        },
+    },
+};
+// the wolf's matching bones: [socket, knee or elbow, the bone that carries the shank, paw, toe]
+const WOLF = {
+    body: ['Back', 'Torso', 'Torso2', 'Torso3'],
+    neck: ['Neck1', 'Neck2', 'Neck3', 'Head'],
+    tail: ['Tail1', 'Tail2', 'Tail3', 'Tail4', 'Tail5', 'Tail6', 'Tail7'],
+    legs: {
+        FrontL: ['FrontUpperLegL', 'FrontLowerLegL', 'IKFrontLegL', 'FFL'],
+        FrontR: ['FrontUpperLegR', 'FrontLowerLegR', 'IKFrontLegR', 'FFR'],
+        BackL: ['BackLegL', 'BackLowerLegL', 'IKBackLegL', 'FFBL'],
+        BackR: ['BackLegR', 'BackLowerLegR', 'IKBackLegR', 'FFBR'],
+    },
+};
+// clip -> how far the jaw drops (degrees) at a point k = 0..1 of the clip
+const bump = (k, a, b, c, d) => Math.max(0, Math.min(1, (k - a) / (b - a), (d - k) / (d - c)));
+const CLIPS = {
+    Gallop: () => 7,
+    Attack: (k) => 5 + 17 * bump(k, 0.12, 0.4, 0.56, 0.72),
+    Idle: () => 4,
+    Idle_2_HeadLow: () => 8,
+    Idle_HitReact_Left: (k) => 4 + 12 * bump(k, 0, 0.2, 0.4, 0.8),
+    Idle_HitReact_Right: (k) => 4 + 12 * bump(k, 0, 0.2, 0.4, 0.8),
+    Death: (k) => 4 + 10 * bump(k, 0, 0.2, 2, 3),
+};
+const FPS = 30;
+
+const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+const Q = () => new THREE.Quaternion();
+const X = V(1, 0, 0);
+const log = (m) => fetch('/__log', { method: 'POST', body: m });
+
+async function main() {
+    const name = new URLSearchParams(location.search).get('name');
+    const D = DOGS[name];
+    if (!D) throw new Error('bake.html does not know the bones of ' + name);
+    const loader = new GLTFLoader();
+    const [dog, wolf] = await Promise.all([loader.loadAsync(`/assets/concepts/${name}_Meshy_raw.glb`), loader.loadAsync('/assets/models/Wolf.glb')]);
+
+    const bonesOf = (g) => { const m = new Map(); g.scene.traverse((o) => { if (o.isBone || o.name === 'purebind_armature') m.set(o.name, o); }); return m; };
+    const tb = bonesOf(dog);
+    const sb = bonesOf(wolf);
+    const T = (n) => { if (!tb.has(n)) throw new Error('dog has no bone ' + n); return tb.get(n); };
+    const S = (n) => { if (!sb.has(n)) throw new Error('wolf has no bone ' + n); return sb.get(n); };
+    const at = (o) => o.getWorldPosition(V());
+    const turn = (o) => o.getWorldQuaternion(Q());
+
+    // --- stance: nose to +Z, paws on y = 0, sockets centred
+    const stance = new THREE.Group();
+    stance.add(dog.scene);
+    stance.updateMatrixWorld(true);
+    const mid = (i, ends) => ends.reduce((a, e) => a.add(at(T(D.legs[e][i]))), V()).multiplyScalar(1 / ends.length);
+    const fore = mid(0, ['FrontL', 'FrontR']);
+    const hind = mid(0, ['BackL', 'BackR']);
+    const yaw = Math.atan2(fore.x - hind.x, fore.z - hind.z);
+    stance.rotation.y = -yaw;
+    stance.updateMatrixWorld(true);
+    let mesh = null;
+    dog.scene.traverse((o) => { if (o.isSkinnedMesh) mesh = o; });
+    // lowest point of the dog, or of one part of it: 'neck', 'tail', 'fore' (chest and forelegs) or 'rear' (all the rest)
+    const partOf = (() => {
+        const { skinIndex, skinWeight } = mesh.geometry.attributes, bones = mesh.skeleton.bones, out = [];
+        const headEnd = new Set(D.neck), tail = new Set(D.tail), fore = new Set(D.body.slice(-2));
+        const part = bones.map((b) => { for (let o = b; o && o.isBone; o = o.parent) { if (headEnd.has(o.name)) return 'neck'; if (tail.has(o.name)) return 'tail'; if (fore.has(o.name)) return 'fore'; } return 'rear'; });
+        for (let i = 0; i < skinIndex.count; i++) {
+            let best = 0;
+            for (let k = 1; k < 4; k++) if (skinWeight.getComponent(i, k) > skinWeight.getComponent(i, best)) best = k;
+            out.push(part[skinIndex.getComponent(i, best)]);
+        }
+        return out;
+    })();
+    const lowest = (step = 5, part = null) => {
+        const p = V(); let lo = Infinity; const pos = mesh.geometry.attributes.position;
+        for (let i = 0; i < pos.count; i += step) { if (part && partOf[i] !== part) continue; p.fromBufferAttribute(pos, i); mesh.applyBoneTransform(i, p); p.applyMatrix4(mesh.matrixWorld); lo = Math.min(lo, p.y); }
+        return lo;
+    };
+    mesh.skeleton.update();
+    const c = mid(0, ['FrontL', 'FrontR', 'BackL', 'BackR']);
+    stance.position.set(-c.x, -lowest(1), -c.z);
+    stance.updateMatrixWorld(true);
+    log(`${name}: turned ${(yaw * 180 / Math.PI).toFixed(1)} degrees`);
+
+    // --- rest poses of both
+    wolf.scene.updateMatrixWorld(true);
+    const rest = (map) => new Map([...map].map(([n, o]) => [n, { p: at(o), q: turn(o) }]));
+    const tr = rest(tb);
+    const sr = rest(sb);
+    const ends = Object.keys(D.legs);
+
+    // where each paw belongs when standing: the concept pose has one paw ahead of the other, so take the pair's mean
+    const stand = {};
+    for (const [l, r] of [['FrontL', 'FrontR'], ['BackL', 'BackR']]) {
+        const a = tr.get(D.legs[l][3]).p, b = tr.get(D.legs[r][3]).p;
+        const half = (a.x - b.x) / 2, y = (a.y + b.y) / 2, z = (a.z + b.z) / 2;
+        // keep them under the dog: the concept stance is a little wide for a run
+        const sock = (tr.get(D.legs[l][0]).p.x - tr.get(D.legs[r][0]).p.x) / 2;
+        const w = sock + (half - sock) * 0.45;
+        stand[l] = V(w, y, z); stand[r] = V(-w, y, z);
+    }
+    const scale = {};
+    for (const e of ends) {
+        const w = WOLF.legs[e];
+        scale[e] = (tr.get(D.legs[e][0]).p.y) / (sr.get(w[0]).p.y);
+    }
+    const bodyScale = (scale.FrontL + scale.BackL) / 2;
+
+    let lean = Q();   // a turn of the whole dog on top of the wolf's, used to level a fallen one
+    const delta = (n) => lean.clone().multiply(turn(S(n))).multiply(sr.get(n).q.clone().invert());   // how the wolf's bone has turned since rest
+    const blendAt = (names, u) => {
+        const f = Math.max(0, Math.min(1, u)) * (names.length - 1), i = Math.min(names.length - 2, Math.floor(f));
+        return delta(names[i]).slerp(delta(names[i + 1]), f - i);
+    };
+    const setTurn = (n, q) => {   // give a bone a turn in world space
+        const o = T(n);
+        o.quaternion.copy(turn(o.parent).invert().multiply(q)).normalize();
+        o.updateWorldMatrix(false, true);
+    };
+    const byDelta = (n, d) => setTurn(n, d.clone().multiply(tr.get(n).q));
+
+    const basis = (dir, side) => {
+        const y = dir.clone().normalize(), x = side.clone().addScaledVector(y, -side.dot(y)).normalize(), z = V().crossVectors(x, y);
+        return Q().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+    };
+    // turn a bone so that its child points along dir, rolling with the leg
+    const aim = (n, child, dir, side) => {
+        const was = basis(tr.get(child).p.clone().sub(tr.get(n).p), X);
+        byDelta(n, basis(dir, side).multiply(was.invert()));
+    };
+
+    const reach = (e) => {
+        const [a, b, cc, d, toe] = D.legs[e];
+        const [wa, wb, wd, wt] = WOLF.legs[e];
+        const s = scale[e], front = e.startsWith('Front');
+        const turnPaw = delta(wd);
+        // the wolf's ankle sits higher than the dog's paw joint: carry the paw around the wolf's ankle
+        const pivot = stand[e].clone(); pivot.y = Math.max(pivot.y, sr.get(wd).p.y * s);
+        const move = at(S(wd)).sub(sr.get(wd).p).multiplyScalar(s);
+        const paw = pivot.clone().add(move).add(stand[e].clone().sub(pivot).applyQuaternion(turnPaw));
+        // shank up from the paw as the wolf holds his
+        const shankRest = tr.get(d).p.clone().sub(tr.get(cc).p);
+        shankRest.x *= 0.4;
+        const shank = shankRest.applyQuaternion(delta(wb));
+        const C0 = paw.clone().sub(shank);
+        const A = at(T(a));
+        const l1 = tr.get(a).p.distanceTo(tr.get(b).p), l2 = tr.get(b).p.distanceTo(tr.get(cc).p);
+        const ac = C0.clone().sub(A);
+        const len = Math.min(ac.length(), (l1 + l2) * 0.995);
+        const dir = ac.normalize();
+        const side = X.clone().applyQuaternion(delta(wa));
+        // front elbows bend back, knees bend forward
+        const out = V().crossVectors(side, dir).normalize().multiplyScalar(front ? 1 : -1);
+        const x = (l1 * l1 - l2 * l2 + len * len) / (2 * len);
+        const h = Math.sqrt(Math.max(0, l1 * l1 - x * x));
+        const B = A.clone().addScaledVector(dir, x).addScaledVector(out, h);
+        const C = A.clone().addScaledVector(dir, len);
+        aim(a, b, B.clone().sub(A), side);
+        aim(b, cc, C.clone().sub(B), side);
+        aim(cc, d, paw.clone().sub(C), side);
+        byDelta(d, turnPaw);
+        byDelta(toe, delta(wt));
+        return paw.distanceTo(at(T(d)));
+    };
+
+    const pelvisRest = tr.get(D.root).p;
+    const order = [D.root, ...D.pelvis, ...D.body, ...D.neck, D.jaw, ...D.shoulders, ...D.tail, ...ends.flatMap((e) => D.legs[e])];
+    const mixer = new THREE.AnimationMixer(wolf.scene);
+    const clips = [];
+    for (const [clipName, jaw] of Object.entries(CLIPS)) {
+        const clip = wolf.animations.find((a) => a.name.endsWith('|' + clipName));
+        const n = Math.max(2, Math.round(clip.duration * FPS) + 1);
+        const times = [], turns = new Map(order.map((b) => [b, []])), place = [];
+        mixer.stopAllAction();
+        const action = mixer.clipAction(clip);
+        action.reset().setLoop(THREE.LoopOnce, 1); action.clampWhenFinished = true; action.play();
+        let worst = 0, sunk = 0;
+        for (let i = 0; i < n; i++) {
+            const t = clip.duration * i / (n - 1);
+            action.time = t; mixer.update(0);
+            wolf.scene.updateMatrixWorld(true);
+
+            const root = T(D.root);
+            lean = Q();
+            const goal = pelvisRest.clone().add(at(S('Back')).sub(sr.get('Back').p).multiplyScalar(bodyScale));
+            const setRoot = (p) => { root.position.copy(root.parent.worldToLocal(p.clone())); root.updateWorldMatrix(false, true); };
+            setRoot(goal);
+            byDelta(D.root, delta('Back'));
+            D.pelvis.forEach((b) => byDelta(b, delta('Back')));
+            D.body.forEach((b, k) => byDelta(b, blendAt(WOLF.body, (k + 1) / D.body.length)));
+            D.shoulders.forEach((b) => byDelta(b, delta('Torso2')));
+            // lift raises neck or tail from its root by that angle, on top of what the wolf does with his
+            const raise = (chain, lift) => {
+                if (!lift) return Q();
+                const way = at(T(chain[chain.length - 1])).sub(at(T(chain[0]))); way.y = 0;
+                return Q().setFromAxisAngle(way.normalize().cross(V(0, 1, 0)), lift);
+            };
+            const poseNeck = (lift) => {
+                const up = raise(D.neck, lift);
+                D.neck.forEach((b, k) => byDelta(b, up.clone().multiply(blendAt(WOLF.neck, k / (D.neck.length - 1)))));
+                const drop = Q().setFromAxisAngle(X, jaw(i / (n - 1)) * Math.PI / 180);
+                byDelta(D.jaw, up.clone().multiply(delta('Head')).multiply(drop));
+            };
+            const poseTail = (lift) => {
+                const up = raise(D.tail, lift);
+                D.tail.forEach((b, k) => byDelta(b, up.clone().multiply(blendAt(WOLF.tail, k / (D.tail.length - 1)))));
+            };
+            poseNeck(0); poseTail(0);
+            const miss = Math.max(...ends.map(reach));
+            if (miss > worst) worst = miss;
+
+            // a fallen dog lies on the ground, not in it or over it
+            stance.updateMatrixWorld(true);
+            mesh.skeleton.update();
+            if (clipName === 'Death') {
+                const down = THREE.MathUtils.smoothstep(i / (n - 1), 0.28, 0.5);
+                for (let pass = 0; pass < 4 && down > 0; pass++) {
+                    const run = mid(0, ['FrontL', 'FrontR']).sub(mid(0, ['BackL', 'BackR'])); run.y = 0;
+                    const tilt = Math.atan2(lowest(3, 'rear') - lowest(3, 'fore'), run.length()) * down;
+                    const more = Q().setFromAxisAngle(run.normalize().cross(V(0, 1, 0)), tilt);
+                    lean.premultiply(more);
+                    setTurn(D.root, more.multiply(turn(root)));
+                }
+                const lo = Math.min(lowest(3, 'rear'), lowest(3, 'fore'));
+                // the wolf rolls a good way to the side; the dog falls where it stood, over its own shadow
+                const aside = (at(root).x + at(T(D.body[D.body.length - 1])).x) / 2 * down;
+                setRoot(at(root).sub(V(aside, lo < 0 ? lo : lo * down, 0)));
+                for (const [part, pose] of [['neck', poseNeck], ['tail', poseTail]]) {
+                    for (let lift = 0.02; lowest(1, part) < -0.005 && lift <= 1.2; lift += 0.02) pose(lift);
+                }
+            }
+            sunk = Math.min(sunk, lowest());
+
+            times.push(t);
+            place.push(...root.position.toArray());
+            for (const b of order) {
+                const q = T(b).quaternion, arr = turns.get(b), m = arr.length;
+                // keep neighbouring keys on the same side, so in-between frames take the short way
+                const flip = m && arr[m - 4] * q.x + arr[m - 3] * q.y + arr[m - 2] * q.z + arr[m - 1] * q.w < 0 ? -1 : 1;
+                arr.push(q.x * flip, q.y * flip, q.z * flip, q.w * flip);
+            }
+        }
+        log(`${clipName}: ${n} keys, paws off their mark by at most ${worst.toFixed(3)}, lowest point ${sunk.toFixed(3)}`);
+        clips.push({ name: clipName, times, tracks: [{ bone: D.root, path: 'translation', values: place }, ...order.map((b) => ({ bone: b, path: 'rotation', values: turns.get(b) }))] });
+    }
+
+    // --- glow map: the fire-coloured part of the skin, everything else black
+    let glow = null;
+    if (D.glow) {
+        const img = mesh.material.map.image, N = 1024;
+        const cv = document.createElement('canvas'); cv.width = cv.height = N;
+        const ctx = cv.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, N, N);
+        const d = ctx.getImageData(0, 0, N, N), px = d.data;
+        for (let i = 0; i < px.length; i += 4) {
+            const r = px[i], g = px[i + 1], b = px[i + 2];
+            let k = Math.max(0, Math.min(1, (r - b - 70) / 110)) * Math.max(0, Math.min(1, (r - 95) / 90));
+            k = k * k * (3 - 2 * k);
+            px[i] = r * k; px[i + 1] = g * k * 0.85; px[i + 2] = b * k * 0.5;
+        }
+        ctx.putImageData(d, 0, 0);
+        glow = cv.toDataURL('image/jpeg', 0.88).split(',')[1];
+    }
+
+    await fetch('/__bake', { method: 'POST', body: JSON.stringify({ clips, glow, stance: { t: stance.position.toArray(), r: stance.quaternion.toArray() } }) });
+}
+main().catch((e) => fetch('/__fail', { method: 'POST', body: String(e.stack || e) }));
+</script>
