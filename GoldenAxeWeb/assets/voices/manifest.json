@@ -623,6 +623,154 @@
    }
   ]
  },
+ "jael": {
+  "select": [
+   {
+    "file": "assets/voices/v2/jael/select_0a.mp3",
+    "text": "Your servant awaits your command."
+   },
+   {
+    "file": "assets/voices/v2/jael/select_0b.mp3",
+    "text": "Your servant awaits your command."
+   },
+   {
+    "file": "assets/voices/v2/jael/select_1a.mp3",
+    "text": "You won't hear me coming."
+   },
+   {
+    "file": "assets/voices/v2/jael/select_1b.mp3",
+    "text": "You won't hear me coming."
+   },
+   {
+    "file": "assets/voices/v2/jael/select_2a.mp3",
+    "text": "Let's go set our people free."
+   },
+   {
+    "file": "assets/voices/v2/jael/select_2b.mp3",
+    "text": "Let's go set our people free."
+   }
+  ],
+  "start": [
+   {
+    "file": "assets/voices/v2/jael/start_0a.mp3",
+    "text": "I have their trail."
+   },
+   {
+    "file": "assets/voices/v2/jael/start_0b.mp3",
+    "text": "I have their trail."
+   },
+   {
+    "file": "assets/voices/v2/jael/start_1a.mp3",
+    "text": "They never look behind them."
+   },
+   {
+    "file": "assets/voices/v2/jael/start_1b.mp3",
+    "text": "They never look behind them."
+   }
+  ],
+  "hit": [
+   {
+    "file": "assets/voices/v2/jael/hit_0a.mp3",
+    "text": "Got you."
+   },
+   {
+    "file": "assets/voices/v2/jael/hit_0b.mp3",
+    "text": "Got you."
+   },
+   {
+    "file": "assets/voices/v2/jael/hit_1a.mp3",
+    "text": "Over here."
+   },
+   {
+    "file": "assets/voices/v2/jael/hit_1b.mp3",
+    "text": "Over here."
+   },
+   {
+    "file": "assets/voices/v2/jael/hit_2a.mp3",
+    "text": "Don't blink."
+   },
+   {
+    "file": "assets/voices/v2/jael/hit_2b.mp3",
+    "text": "Don't blink."
+   }
+  ],
+  "kill": [
+   {
+    "file": "assets/voices/v2/jael/kill_0a.mp3",
+    "text": "Go to sleep."
+   },
+   {
+    "file": "assets/voices/v2/jael/kill_0b.mp3",
+    "text": "Go to sleep."
+   },
+   {
+    "file": "assets/voices/v2/jael/kill_1a.mp3",
+    "text": "Quiet now."
+   },
+   {
+    "file": "assets/voices/v2/jael/kill_1b.mp3",
+    "text": "Quiet now."
+   },
+   {
+    "file": "assets/voices/v2/jael/kill_2a.mp3",
+    "text": "You never heard me."
+   },
+   {
+    "file": "assets/voices/v2/jael/kill_2b.mp3",
+    "text": "You never heard me."
+   }
+  ],
+  "hurt": [
+   {
+    "file": "assets/voices/v2/jael/hurt_0a.mp3",
+    "text": "Still here."
+   },
+   {
+    "file": "assets/voices/v2/jael/hurt_1a.mp3",
+    "text": "That was your chance."
+   },
+   {
+    "file": "assets/voices/v2/jael/hurt_1b.mp3",
+    "text": "That was your chance."
+   }
+  ],
+  "block": [
+   {
+    "file": "assets/voices/v2/jael/block_0a.mp3",
+    "text": "I saw that."
+   }
+  ],
+  "magic": [
+   {
+    "file": "assets/voices/v2/jael/magic_0a.mp3",
+    "text": "Look up."
+   },
+   {
+    "file": "assets/voices/v2/jael/magic_0b.mp3",
+    "text": "Look up."
+   }
+  ],
+  "whirlwind": [
+   {
+    "file": "assets/voices/v2/jael/whirlwind_0a.mp3",
+    "text": "Enough!"
+   },
+   {
+    "file": "assets/voices/v2/jael/whirlwind_0b.mp3",
+    "text": "Enough!"
+   }
+  ],
+  "boss": [
+   {
+    "file": "assets/voices/v2/jael/boss_0a.mp3",
+    "text": "Come closer. Do not be afraid."
+   },
+   {
+    "file": "assets/voices/v2/jael/boss_0b.mp3",
+    "text": "Come closer. Do not be afraid."
+   }
+  ]
+ },
  "bosses": {
   "malchor": {
    "intro": [
