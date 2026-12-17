@@ -1,4 +1,4 @@
-import { HighScores, formatTime, serviceAddress } from './highScores.js';
+import { HighScores, formatTime, isLocal, serviceAddress } from './highScores.js';
 import { DIFFICULTIES } from './stages.js';
 
 /**
@@ -62,6 +62,8 @@ export class Scoreboard {
             this.saveName();
         });
         this.el.nameInput.addEventListener('input', () => this.nameNote());
+        // A live game without high scores says nothing of them; played locally, the table explains why it is empty.
+        if (!this.scores.on && !isLocal(window.location)) for (const b of [this.el.titleBtn, this.el.endBtn]) b.classList.add('hidden');
         this.refreshPlayer();
     }
 
