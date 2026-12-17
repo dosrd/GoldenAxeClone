@@ -11,7 +11,8 @@ import { dressVillager } from './villagers.js';
  * The five walk to the gate of the fort, break the bar that holds it with their own weapons
  * (blades on the timber, arrows from the archers who still have them), the doors go down flat
  * into the yard, and the people held behind them run out past their rescuers into the morning.
- * Then the campaign's last card comes up over the scene, which goes on playing behind it.
+ * While they come the credits roll up beside the gate (the names are in index.html), and then the
+ * campaign's last card comes up over the scene, which goes on playing behind it.
  *
  * The gate itself is scenery (StageWorld3D.greatGate); it hands over its two door leaves and
  * the halves of its bar in `world.gate`. Everyone on screen is an ordinary Fighter3D driven
@@ -49,7 +50,9 @@ const RUN_SPEED = 7.0;
 const SWING_RATE = 1.2;
 const IMPACT_AT = 0.46;           // seconds into an attack clip, at its own speed, when the blade lands
 const FALL_ACCEL = 1.94;          // 3g / 2L for a door 7.6 m tall going over about its foot
-const END_CARD_AT = 14.5;         // seconds after the doors land
+const CREDITS_AT = 11.6;          // seconds after the doors land: the last words of the story have been read
+const CREDITS_TAKE = 33;          // seconds from the first name coming in below to the last one gone above
+const CREDITS_ASIDE = 1.25;       // the shape of window that has room for them beside the gate (see .credits)
 // Afterwards the champions line the way out: the first of each side this far from the middle of the
 // road and this far out from the gate, the next ones a step further out and FLANK_STEP nearer the camera.
 const FLANK_X = 3.75;
@@ -60,7 +63,7 @@ export class Finale {
     /** @param {object} game the Game: its world, camera, sound and effects are driven from here */
     constructor(game) {
         this.game = game;
-        this.el = { root: $('finale'), caption: $('finale-caption'), skip: $('btn-finale-skip') };
+        this.el = { root: $('finale'), caption: $('finale-caption'), skip: $('btn-finale-skip'), roll: $('credits-roll') };
         this.group = new THREE.Group();
         this.group.name = 'finale';
         // Daylight through the open gate, on whoever stands before it.
@@ -91,6 +94,8 @@ export class Finale {
         this.sounds = [];
         this.flags = {};
         this.ended = false;
+        this.rolled = -1;         // how much of the credits has gone by, 0..1; -1 while there are none
+        this.aside = 0;           // how far the camera has moved over to make room for them
         this.slowMo = 0;
         this.shakeT = 0;
         this.shakeMag = 0;
@@ -206,6 +211,8 @@ export class Finale {
         this.t = 0;
         this.clock = 0;
         this.ended = false;
+        this.rolled = -1;
+        this.aside = 0;
         this.flags = {};
         this.cast = [];
         this.beats = [];
@@ -308,6 +315,7 @@ export class Finale {
         this.updateDebris(sdt);
         this.updateCrowd(sdt);
         this.updateGlow(sdt);
+        this.rollCredits(dt);
         this.placeCamera(dt);
         g.vfx.update(sdt, null);
         g.world.update(sdt, g.camX);
@@ -363,11 +371,24 @@ export class Finale {
                 if (this.once('flanks', 0.75)) this.sendToFlanks();
                 if (this.once('line', 2.4)) this.setCaption(told('open'));
                 if (this.once('line2', 8.2)) this.setCaption(told('home'));
-                if (this.once('end', END_CARD_AT)) this.finish();
+                if (this.once('credits', CREDITS_AT) && !this.ended) {
+                    this.setCaption('');
+                    this.rolled = 0;
+                    this.el.root.classList.add('rolling');
+                }
                 break;
             default:
                 break;
         }
+    }
+
+    /** The names go up past the gate as the people come out of it. When the last has gone by, the last card comes up. */
+    rollCredits(dt) {
+        if (this.rolled < 0 || this.ended) return;
+        this.rolled += dt / CREDITS_TAKE;
+        // by its own height and that of the window it is seen through
+        this.el.roll.style.transform = `translate3d(0, calc(${(-this.rolled).toFixed(5)} * (100% + 100cqh)), 0)`;
+        if (this.rolled >= 1) this.finish();
     }
 
     /** Bring up the campaign's last card. The scene goes on behind it. */
@@ -1044,12 +1065,13 @@ export class Finale {
             path.push({ x: v.spot.x, z: v.spot.z, r: 0.35, stop: true });
         } else {
             // past the champions, keeping clear of the middle of the road, then away: on down the hill, or
-            // along the road to either side. Each way ends where no view of the scene reaches.
+            // along the road to either side. Each way ends where no view of the scene reaches (it reaches
+            // further to the right, where the camera moves over for the credits).
             path.push({ x: G.x + side * (1.25 + Math.abs(v.lane) * 1.7), z: -1.4, r: 1.2 });
             const pick = Math.random();
             if (pick < 0.46) path.push({ x: G.x + side * rnd(3.5, 9.5), z: rnd(11.5, 13.5), r: 1.4 });
             else if (side < 0) path.push({ x: G.x - rnd(13, 15.5), z: rnd(0.4, 3.6), r: 1.6 });
-            else path.push({ x: G.x + rnd(13, 15.5), z: rnd(0.4, 3.6), r: 1.6 });
+            else path.push({ x: G.x + rnd(18, 20.5), z: rnd(0.4, 3.6), r: 1.6 });
         }
         v.path = path;
         v.wp = 0;
@@ -1488,6 +1510,11 @@ export class Finale {
                     pos.lerp(this._a.set(gx - 1.3, gy + 9.4 + drift, 14.6 + drift), u);
                     look.lerp(this._a.set(gx, gy + 2.6, -7), u);
                 }
+                // The credits have the right side of the picture to themselves: the gate goes over to the left for them.
+                const room = this.rolled >= 0 && !this.ended && cam.aspect > CREDITS_ASIDE ? 1 : 0;
+                this.aside += (room - this.aside) * (1 - Math.exp(-dt * 0.6));
+                pos.x += this.aside * 1.2;
+                look.x += this.aside * 4.2;
                 break;
             }
             default:

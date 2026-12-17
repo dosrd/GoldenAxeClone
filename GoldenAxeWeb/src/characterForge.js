@@ -3,6 +3,7 @@ import { VirtualLight } from './render/lights.js';
 import { MixamoAnimRetargeter } from './animRetarget.js';
 import { makeFlame, firePalette } from './fireFx.js';
 import { forgeKnightHarness } from './knightArmor.js';
+import { finishGatewarden, forgeGatewarden } from './gatewarden.js';
 import { dressWarlord, paintWarlord } from './warlords.js';
 
 /**
@@ -319,19 +320,6 @@ function retouchHeroDiffuse(origTex, gearPreset, mName) {
         });
     }
 
-    // --- HERO 3: BORAN (Paladin_WProp_J_Nordstrom.glb) ---
-    // Warm his exposed weathered face UV region (bottom-left of Paladin_diffuse.png) now that the knight visor is removed!
-    if (gearPreset === 'hero_axe' && mName.includes('paladin')) {
-        return createRetouchedTexture(origTex, 'hero_axe_face', (ctx, w, h) => {
-            ctx.save();
-            ctx.globalCompositeOperation = 'soft-light';
-            ctx.fillStyle = 'rgba(255, 198, 152, 0.45)';
-            ctx.fillRect(0.0, 0.65 * h, 0.175 * w, 0.17 * h);
-            ctx.globalCompositeOperation = 'source-over';
-            ctx.restore();
-        });
-    }
-
     // --- HERO 4: LYRA FLAMEBOW (Kachujin_G_Rosales.glb) ---
     // Remap crimson-red kimono cloth into deep woodland emerald-green & gold while 100% protecting skin!
     if (gearPreset === 'hero_archer' && mName.includes('kachujin')) {
@@ -407,7 +395,10 @@ export function refineModelMaterials(modelRoot, renderer, tintHex = null, gearPr
             const mName = `${meshName} ${(mat.name || '').toLowerCase()}`;
 
             // Runtime canvas texture enhancement for hero visual harmony & handsome facial polish
-            if (gearPreset && mat.map) {
+            const gatewarden = gearPreset === 'hero_axe' && mName.includes('paladin');
+            if (gatewarden) {
+                finishGatewarden(mat, createRetouchedTexture);
+            } else if (gearPreset && mat.map) {
                 mat.map = retouchHeroDiffuse(mat.map, gearPreset, mName);
             }
             // Kael's skin normal map has an older man's folds and frown baked in; flatten them on the face.
@@ -477,11 +468,7 @@ export function refineModelMaterials(modelRoot, renderer, tintHex = null, gearPr
                 if (mat.metalness !== undefined) mat.metalness = 0.26;
                 mat.envMapIntensity = 1.38;
                 if (mat.normalScale) mat.normalScale.set(0.84, 0.84);
-            } else if (gearPreset === 'hero_axe' && mName.includes('paladin')) {
-                // Balanced satin steel + natural warm skin on Paladin's shared single-atlas texture!
-                if (mat.roughness !== undefined) mat.roughness = 0.40;
-                if (mat.metalness !== undefined) mat.metalness = 0.36;
-                mat.envMapIntensity = 1.48;
+            } else if (gatewarden) {
                 if (mat.normalScale) mat.normalScale.set(0.88, 0.88);
             } else if (gearPreset === 'hero_archer' && mName.includes('kachujin')) {
                 // Fix Kachujin's baked 0.50 metalness that made Lyra's face & skin look metallic!
@@ -535,6 +522,10 @@ export function refineModelMaterials(modelRoot, renderer, tintHex = null, gearPr
                 mat.envMapIntensity = mat.metalness !== undefined && mat.metalness > 0.15 ? 1.42 : 0.96;
                 if (mat.normalScale) mat.normalScale.set(1.0, 1.0);
             }
+
+            // In a fight a face is some forty pixels tall. Read half a step sharper than the distance calls for,
+            // its eyes and brows stay distinct (render/pipeline.js puts the define to use).
+            if (mat.defines) mat.defines.MAP_BIAS = '-0.5';
 
             mat.needsUpdate = true;
             mats.push({
@@ -806,10 +797,13 @@ function pbr(color, roughness = 0.35, metalness = 0.75, emissive = 0x000000, emi
     if (texKind) {
         const wt = getWeaponTextures();
         if (texKind === 'steel') {
+            // Very narrow highlights on moving gear shimmer at gameplay distance.
+            opts.roughness = Math.max(roughness, 0.36);
             opts.map = wt.steelMap;
             opts.bumpMap = wt.steelBump;
             opts.bumpScale = 0.022;
         } else if (texKind === 'gold') {
+            opts.roughness = Math.max(roughness, 0.28);
             opts.map = wt.goldMap;
             opts.bumpMap = wt.goldBump;
             opts.bumpScale = 0.028;
@@ -820,7 +814,7 @@ function pbr(color, roughness = 0.35, metalness = 0.75, emissive = 0x000000, emi
         }
     }
     const m = new THREE.MeshStandardMaterial(opts);
-    m.envMapIntensity = metalness > 0.5 ? 1.75 : 1.02;
+    m.envMapIntensity = texKind === 'steel' || texKind === 'gold' ? 1.25 : metalness > 0.5 ? 1.75 : 1.02;
     return m;
 }
 
@@ -1997,71 +1991,6 @@ function sculptYoungFace(modelRoot, head, unit) {
 }
 
 /**
- * Gatewarden's helm: an open-faced forged steel sallet with a brow band,
- * nasal bar, cheek plates and a short crimson crest running front to back.
- */
-function buildWardenHelm() {
-    const g = new THREE.Group();
-    const steelMat = pbr(0x8a94a4, 0.30, 0.92, 0, 0, 'steel');
-    const darkSteelMat = pbr(0x4c5462, 0.38, 0.88, 0, 0, 'steel');
-    const brassMat = pbr(0xc89a48, 0.26, 0.92, 0, 0, 'gold');
-    const crestMat = new THREE.MeshStandardMaterial({ color: 0xa4241c, roughness: 0.78, metalness: 0.02 });
-
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.120, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.56), steelMat);
-    cap.scale.set(0.96, 1.02, 1.08);
-    cap.position.set(0, 0.104, 0.022);
-    g.add(cap);
-
-    // Flared neck guard sweeping down behind the skull
-    const tail = new THREE.Mesh(new THREE.SphereGeometry(0.128, 24, 12, Math.PI * 0.62, Math.PI * 0.76, Math.PI * 0.42, Math.PI * 0.26), darkSteelMat);
-    tail.scale.set(1.0, 1.25, 1.10);
-    tail.position.set(0, 0.112, 0.016);
-    g.add(tail);
-
-    const browPts = [];
-    for (let i = 0; i <= 28; i++) {
-        const a = (i / 28) * Math.PI * 2;
-        browPts.push(new THREE.Vector3(Math.sin(a) * 0.117, 0.104, 0.022 + Math.cos(a) * 0.129));
-    }
-    g.add(buildTaperedCurveMesh(browPts, () => 0.010, brassMat, 32, 10, 0.55, 1.5));
-
-    const nasal = new THREE.Mesh(new THREE.BoxGeometry(0.020, 0.092, 0.012), darkSteelMat);
-    nasal.position.set(0, 0.062, 0.150);
-    nasal.rotation.x = -0.10;
-    g.add(nasal);
-
-    for (const side of [-1, 1]) {
-        const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.060, 14, 10), darkSteelMat);
-        cheek.scale.set(0.22, 1.05, 0.72);
-        cheek.position.set(side * 0.104, 0.040, 0.066);
-        g.add(cheek);
-        const rivet = new THREE.Mesh(new THREE.SphereGeometry(0.009, 8, 6), brassMat);
-        rivet.position.set(side * 0.114, 0.088, 0.070);
-        g.add(rivet);
-    }
-
-    // Short horsehair crest, front to back
-    const crest = buildTaperedCurveMesh(
-        [
-            new THREE.Vector3(0, 0.150,  0.128),
-            new THREE.Vector3(0, 0.238,  0.086),
-            new THREE.Vector3(0, 0.262,  0.012),
-            new THREE.Vector3(0, 0.236, -0.070),
-            new THREE.Vector3(0, 0.150, -0.118),
-        ],
-        (t) => 0.020 + 0.012 * Math.sin(t * Math.PI),
-        crestMat,
-        22,
-        10,
-        0.32,
-        1.9
-    );
-    g.add(crest);
-
-    return g;
-}
-
-/**
  * Builds Lyra Flamebow's sculpted golden Elven V-tiara & delicate pointed Elven ears
  * (matching lyra_portrait.png!).
  */
@@ -2381,7 +2310,7 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050,
     }
 
     // =========================================================================
-    // HERO 3: BORAN — Plate-armoured gate warden
+    // HERO 3: Adino Gatewarden
     // =========================================================================
     if (gearPreset === 'hero_axe') {
         // CRITICAL FIX: Hide Paladin_WProp_J_Nordstrom's 3 baked-in clipping props!
@@ -2400,8 +2329,8 @@ export function attachCharacterGear(modelRoot, gearPreset, accentHex = 0xd8b050,
             }
         });
 
-        // Open-faced steel sallet with a crimson crest
-        mount(head, buildWardenHelm(), [0, 0, 0]);
+        const body = modelRoot.getObjectByName('Paladin_J_Nordstrom_Sword');
+        if (body?.isSkinnedMesh) result.extraMaterials = forgeGatewarden(body, bones, buildTaperedCurveMesh);
 
         // Short crimson mantle over the back plate
         mount(spine2, buildDrapedCloak(0.42, 0.64, 0.84, 0x6e1a16, 0xc89a48, -0.148), [0, 0.11, 0]);

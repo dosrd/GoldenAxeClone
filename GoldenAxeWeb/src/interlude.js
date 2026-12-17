@@ -1,20 +1,18 @@
 import * as THREE from 'three';
 import { VirtualLight } from './render/lights.js';
-import { MixamoAnimRetargeter } from './animRetarget.js';
 import { STAGES, HEROES } from './stages.js';
 import { scriptureFor } from './scriptures.js';
+import { VigilWarrior, RISE } from './vigilWarrior.js';
 
 /**
  * The night vigil between chapters.
  *
- * When a chapter is won the screen goes dark and comes up on a camp at night: the warrior
- * kneels in prayer before a small fire with their weapon set in the ground, and a scroll
- * unrolls beside them with a scripture for the fight ahead (see scriptures.js). The player
- * may send a different champion into the next chapter, who then takes the place at the fire,
- * and says Amen; the next chapter loads.
- *
- * The kneel has no motion-capture clip. It is posed on the skeleton each frame from limb
- * directions and the bones' own lengths, so it fits every champion's rig and proportions.
+ * When a chapter is won the screen goes dark and comes up on a camp at night (vigilCamp.js): the
+ * warrior kneels in prayer before a small fire with their weapon set in the ground, and a scroll
+ * unrolls beside them with a scripture for the fight ahead (scriptures.js). The player may send a
+ * different champion into the next chapter, who then takes the place at the fire. At Amen the
+ * scroll rolls up, the warrior rises, draws the weapon from the earth and says they are ready
+ * (vigilWarrior.js); the next chapter loads.
  */
 
 const $ = (id) => document.getElementById(id);
@@ -25,30 +23,12 @@ const T_OPEN = 1.6;           // it unrolls
 const T_WRITE = 3.0;          // the first line is written
 const LINE_GAP = 0.62;        // seconds between lines (matches --line-gap in the stylesheet)
 const SWAP_TIME = 0.32;       // the camp goes dark this long while one champion gives place to another
+const SCROLL_ART = ['scroll-sheet', 'scroll-rod-left', 'scroll-rod-right'].map((n) => `assets/vigil/${n}.webp`);
 
-const BONE_NAMES = [
-    'hips', 'spine', 'spine1', 'spine2', 'neck', 'head',
-    'leftupleg', 'leftleg', 'leftfoot', 'lefttoebase', 'rightupleg', 'rightleg', 'rightfoot', 'righttoebase',
-    'leftarm', 'leftforearm', 'lefthand', 'lefthandmiddle1', 'rightarm', 'rightforearm', 'righthand', 'righthandmiddle1',
-];
-
-const _rootQ = new THREE.Quaternion();
-const _q = new THREE.Quaternion();
-const _m = new THREE.Matrix4();
-const _m2 = new THREE.Matrix4();
-const _box = new THREE.Box3();
-const _dir = new THREE.Vector3();
-const _t1 = new THREE.Vector3();
-const _t2 = new THREE.Vector3();
-const _clasp = new THREE.Vector3();
-const _shoulder = new THREE.Vector3();
-const _elbow = new THREE.Vector3();
-const _wrist = new THREE.Vector3();
-const _n = new THREE.Vector3();
-const _pole = new THREE.Vector3();
-const _x = new THREE.Vector3();
-const _y = new THREE.Vector3();
-const _z = new THREE.Vector3();
+const _pos = new THREE.Vector3();
+const _look = new THREE.Vector3();
+const _to = new THREE.Vector3();
+const ease = (a, b, t) => THREE.MathUtils.smoothstep(t, a, b);
 
 export class Interlude {
     /** @param {object} game the Game: its world, camera, sound and chapter flow are driven from here */
@@ -58,6 +38,7 @@ export class Interlude {
             root: $('interlude'), kicker: $('vigil-kicker'), scroll: $('vigil-scroll'),
             verse: $('vigil-verse'), ref: $('vigil-ref'), btn: $('btn-vigil'),
             heroes: $('vigil-heroes'), heroNote: $('vigil-hero-note'),
+            cry: $('vigil-cry'), crySpeaker: $('vigil-cry-speaker'), cryWords: $('vigil-cry-words'),
         };
         // One button for each champion: whoever is picked kneels at the fire and fights the next chapter.
         this.heroBtns = HEROES.map((hero, i) => {
@@ -77,7 +58,7 @@ export class Interlude {
         this.fill.priority = 2;
         this.group.add(this.fill);
 
-        this.phase = 'idle';      // idle | veil | building | show | leaving
+        this.phase = 'idle';      // idle | veil | building | show | rising | leaving
         this.t = 0;               // time in the current phase
         this.night = 0;           // time since the camp came into view
         this.token = 0;
@@ -85,18 +66,20 @@ export class Interlude {
         this.preview = false;
         this.warrior = null;
         this.anchors = null;
-        this.bones = {};
-        this.base = [];
-        this.drop = null;
+        this.beats = new Set();   // what has already happened during the rise
         this.swapSeq = 0;         // counts champion changes, so a slow one cannot land after a later one
         this.swapping = false;
         this.lineCount = 0;
+        this.lookAt = new THREE.Vector3();
+        this.riseFrom = null;     // where the camera was when the warrior began to rise
         this.steps = { scroll: false, open: false, write: false, ready: false };
         this.guardUntil = 0;
         this.cricketTimer = null;
         this.veilTimer = null;
 
         this.el.btn.addEventListener('click', () => this.advance());
+        // With the button gone, a click anywhere skips the rise, as Enter does.
+        game.canvas.addEventListener('pointerdown', () => { if (this.phase === 'rising') this.advance(); });
     }
 
     get active() {
@@ -121,6 +104,7 @@ export class Interlude {
         this.phase = 'veil';
         this.t = 0;
         this.night = 0;
+        this.riseFrom = null;
         this.steps = { scroll: false, open: false, write: false, ready: false };
         g.mode = 'INTERLUDE';
         g.paused = false;
@@ -147,6 +131,8 @@ export class Interlude {
         el.btn.disabled = true;
         this.syncHeroes();
         el.scroll.className = 'vscroll';
+        el.scroll.dataset.lines = String(s.lines.length);
+        el.cry.classList.remove('shown');
         el.root.className = 'interlude';
         void el.root.offsetWidth;            // let the veil fade in rather than appear
         el.root.classList.add('veiled');
@@ -182,6 +168,16 @@ export class Interlude {
                 this.animate(dt);
                 if (this.t >= VEIL_TIME) this.finish();
                 return true;
+            case 'rising':
+                this.night += dt;
+                try {
+                    this.runRise(dt);
+                } catch (err) {
+                    // Whatever goes wrong with the picture, Amen still leads to the next chapter.
+                    console.error('The warrior could not rise:', err);
+                    this.leave();
+                }
+                return true;
             default:
                 return false;
         }
@@ -200,8 +196,10 @@ export class Interlude {
             g.hud.hideDialog();
             g.heroLight.intensity = 0;
             g.playGroup.add(this.group);
+            // The light pool forgets lights that were out of the scene when it was last cleared out: hand it over again.
+            this.group.add(this.fill);
 
-            const f = await g.buildHeroFighter(g.hero);
+            const [f] = await Promise.all([g.buildHeroFighter(g.hero), this.anchors.camp.ready, this.loadScroll()]);
             if (token !== g.loadSeq) return;
             this.setWarrior(f);
             this.placeCamera();
@@ -256,9 +254,13 @@ export class Interlude {
         return T_WRITE + this.lineCount * LINE_GAP + 1.0;
     }
 
-    /** Enter, Space or the button. Pressed early it finishes the reading; pressed again it moves on. */
+    /** Enter, Space or the button. Pressed early it finishes the reading; pressed again it is Amen; once more, and the rise is skipped. */
     advance() {
         const g = this.game;
+        if (this.phase === 'rising') {
+            if (performance.now() >= this.guardUntil) this.leave();
+            return;
+        }
         if (this.phase !== 'show' || this.swapping || performance.now() < this.guardUntil) return;
         if (!this.steps.ready) {
             // Too soon to have read it: bring the whole verse up at once and wait for the next press.
@@ -270,12 +272,59 @@ export class Interlude {
         }
         g.sound.ensureContext();
         g.sound.playUi(600);
-        this.phase = 'leaving';
+        this.phase = 'rising';
         this.t = 0;
+        this.guardUntil = performance.now() + 500;       // a double press on Amen must not skip the rise
+        this.beats.clear();
+        this.riseFrom = { pos: g.camera.position.clone(), look: this.lookAt.clone() };
+        this.warrior.beginRise();
         this.el.btn.disabled = true;
         for (const b of this.heroBtns) b.disabled = true;
-        this.el.root.classList.add('veiled');
         this.el.root.classList.remove('ready');
+        this.el.root.classList.add('rising');
+        this.el.scroll.classList.add('closing');
+        this.el.scroll.classList.remove('open');
+        this.playUnroll(0.62);
+    }
+
+    /** Amen has been said: the scroll closes, the warrior stands up with the weapon and says they are ready. */
+    runRise(dt) {
+        const g = this.game;
+        const t = this.t;
+        const beat = (name, at) => {
+            if (t < at || this.beats.has(name)) return false;
+            this.beats.add(name);
+            return true;
+        };
+        this.warrior.rise(t, Math.sin(this.night * 1.6));
+        this.placeCamera();
+        this.anchors.camp.update(dt);
+        g.vfx.update(dt, null, null, null);
+        g.world.update(dt, 0);
+
+        if (beat('draw', RISE.pull)) {
+            const { earth } = this.warrior;
+            if (earth) {
+                g.vfx.burst(earth, { color: 0x6b5238, count: 16, speed: 1.1, up: 1.9, gravity: 9, size: 0.055, life: 0.6, additive: false, opacity: 0.95 });
+                g.vfx.burst(earth, { color: 0xb59a78, count: 7, speed: 0.6, up: 0.8, gravity: 1.2, size: 0.22, life: 0.9, additive: false, opacity: 0.2 });
+            }
+            this.playDraw();
+        }
+        if (beat('swing', RISE.cry - 0.3)) g.sound.playSlash(false);
+        if (beat('cry', RISE.cry - 0.06)) {
+            g.voice.trigger(g.hero, 'ready', { interrupt: true });
+            this.el.cry.classList.add('shown');
+            this.anchors.camp.stirFire();
+            this.playRing();
+        }
+        if (t >= RISE.end) this.leave();
+    }
+
+    /** The screen goes dark; what comes after it is loaded under the dark. */
+    leave() {
+        this.phase = 'leaving';
+        this.t = 0;
+        this.el.root.classList.add('veiled');
     }
 
     /** Keys while the vigil is on screen: Enter or Space to go on, the arrows or 1-4 to change champion. */
@@ -341,6 +390,17 @@ export class Interlude {
         const now = this.game.heroIdx;
         this.heroBtns.forEach((b, i) => b.setAttribute('aria-checked', String(i === now)));
         this.el.heroNote.textContent = HEROES[now].title;
+        this.el.crySpeaker.textContent = HEROES[now].name.split(' ')[0];
+        this.el.cryWords.textContent = this.game.voice.preload(HEROES[now].id, 'ready') || 'Ready!';
+    }
+
+    /** The scroll is drawn from pictures: have them ready before it opens, or go on with a plain one. */
+    loadScroll() {
+        this.scrollArt ||= Promise.all([
+            ...SCROLL_ART.map((src) => Object.assign(new Image(), { src }).decode()),
+            document.fonts ? document.fonts.load('italic 24px "IM Fell English"').catch(() => {}) : null,
+        ]).then(() => true, () => false);
+        return this.scrollArt.then((ok) => this.el.root.classList.toggle('plain', !ok));
     }
 
     finish() {
@@ -367,15 +427,14 @@ export class Interlude {
         clearTimeout(this.veilTimer);
         if (this.warrior) this.group.remove(this.warrior.root);
         this.warrior = null;
-        this.bones = {};
-        this.base = [];
-        this.drop = null;
+        this.beats.clear();
         this.swapSeq++;
         this.swapping = false;
         this.fill.intensity = 0;
         if (this.group.parent) this.group.parent.remove(this.group);
         this.el.btn.disabled = true;
         for (const b of this.heroBtns) b.disabled = true;
+        this.el.cry.classList.remove('shown');
         const root = this.el.root;
         if (holdVeil && this.phase !== 'idle') {
             root.className = 'interlude veiled';
@@ -392,164 +451,8 @@ export class Interlude {
     /** Put `f` at the fire in place of whoever knelt there. */
     setWarrior(f) {
         if (this.warrior) this.group.remove(this.warrior.root);
-        this.warrior = f;
         this.group.add(f.root);
-        this.placeWarrior();
-        this.poseKneel(0);
-        this.plantWeapon();
-    }
-
-    placeWarrior() {
-        const f = this.warrior;
-        const { kneel, fire } = this.anchors;
-        // Facing the fire, turned a little toward the camera so the bowed head and hands can be seen.
-        const yaw = Math.atan2(fire.x - kneel.x, fire.z - kneel.z) - 0.34;
-        f.setPosition(kneel.x, kneel.y, kneel.z);
-        f.currentYaw = yaw;
-        f.root.rotation.y = yaw;
-
-        // Nothing in the hands: the bow is put away and the blade stands in the earth (see plantWeapon).
-        if (f.isArcherHero) f.setArcherCombatMode(true);
-        else f.setSwordSheathed(false);
-
-        // A calm standing pose with open hands is the starting point; it is held still, and
-        // the kneel is laid over it.
-        f.playAnim(f.actions.has('PoseBlade') ? 'PoseBlade' : 'Idle', true, 1.0, 0);
-        f.mixer.update(0.4);
-        if (f.currentAction) f.currentAction.paused = true;
-
-        this.bones = {};
-        f.model.traverse((obj) => {
-            if (!obj.isBone) return;
-            const name = MixamoAnimRetargeter.normalizeBoneName(obj.name);
-            if (BONE_NAMES.includes(name) && !this.bones[name]) this.bones[name] = obj;
-        });
-        this.base = Object.values(this.bones).map((bone) => [bone, bone.quaternion.clone()]);
-        this.drop = null;
-    }
-
-    /** A bone's position in the warrior's own space: +z ahead, +y up, +x to their left. */
-    local(bone, out) {
-        return this.warrior.root.worldToLocal(bone.getWorldPosition(out));
-    }
-
-    /**
-     * Kneeling on both knees, back bowed, head down, hands together before the chest.
-     * @param {number} breath -1..1, the slow rise and fall of breathing
-     */
-    poseKneel(breath) {
-        const f = this.warrior;
-        const B = this.bones;
-        if (!f || !B.leftupleg || !B.rightupleg) return;
-        for (const [bone, q] of this.base) bone.quaternion.copy(q);
-        f.model.position.set(0, this.drop === null ? 0 : -this.drop, 0);
-        f.root.updateMatrixWorld(true);
-        const rootQ = f.root.getWorldQuaternion(_rootQ);
-
-        // Legs: thighs straight down to the knees, shins laid back along the ground, feet flat behind.
-        for (const [side, s] of [['left', 1], ['right', -1]]) {
-            f._aimBone(B[`${side}upleg`], B[`${side}leg`], _dir.set(0.13 * s, -1, 0.1), rootQ, 1);
-            f._aimBone(B[`${side}leg`], B[`${side}foot`], _dir.set(0.03 * s, -0.05, -1), rootQ, 1);
-            f._aimBone(B[`${side}foot`], B[`${side}toebase`], _dir.set(0, -0.15, -1), rootQ, 1);
-        }
-
-        // Back and head bowed.
-        f._pitchBone(B.spine, 0.15 + breath * 0.012, rootQ);
-        f._pitchBone(B.spine1, 0.08, rootQ);
-        f._pitchBone(B.spine2, 0.07 + breath * 0.012, rootQ);
-        f._pitchBone(B.neck, 0.18, rootQ);
-        f._pitchBone(B.head, 0.27 - breath * 0.02, rootQ);
-
-        // Hands: the wrists are brought together in front of the breastbone, fingers pointing up.
-        if (B.leftarm && B.rightarm && B.leftforearm && B.rightforearm && B.lefthand && B.righthand) {
-            const upper = this.local(B.leftarm, _t1).distanceTo(this.local(B.leftforearm, _t2));
-            _clasp.copy(this.local(B.leftarm, _t1)).add(this.local(B.rightarm, _t2)).multiplyScalar(0.5);
-            // An arm's upper length below the shoulders, and out from the chest rather than from the
-            // shoulders, which the bowed back carries forward by a different amount on every build.
-            if (B.spine2) _clasp.z = this.local(B.spine2, _t1).z;
-            _clasp.y -= 1.0 * upper;
-            _clasp.z += 0.78 * upper + breath * 0.004;
-            this.reachArm('left', 1, upper, rootQ);
-            this.reachArm('right', -1, upper, rootQ);
-        }
-        if (f.twistJoints && f.twistJoints.size) f.twistJoints.update();
-
-        // Set the knees on the ground. Measured once: breathing does not move the legs.
-        if (this.drop === null) {
-            f.root.updateMatrixWorld(true);
-            const shin = B.leftleg && B.leftfoot ? B.leftleg.getWorldPosition(_t1).distanceTo(B.leftfoot.getWorldPosition(_t2)) : 0.42;
-            let low = Infinity;
-            for (const [name, pad] of [['leftleg', 0.17], ['rightleg', 0.17], ['leftfoot', 0.12], ['rightfoot', 0.12], ['lefttoebase', 0.07], ['righttoebase', 0.07]]) {
-                if (B[name]) low = Math.min(low, B[name].getWorldPosition(_t1).y - pad * shin);
-            }
-            this.drop = Number.isFinite(low) ? low - f.root.position.y : 0;
-            f.model.position.y = -this.drop;
-        }
-    }
-
-    /** Two-bone reach: bend the elbow so the wrist lands on its own side of the clasp point. */
-    reachArm(side, s, unit, rootQ) {
-        const f = this.warrior;
-        const B = this.bones;
-        const arm = B[`${side}arm`];
-        const fore = B[`${side}forearm`];
-        const hand = B[`${side}hand`];
-        this.local(arm, _shoulder);
-        const l1 = _shoulder.distanceTo(this.local(fore, _t1));
-        const l2 = this.local(fore, _t1).distanceTo(this.local(hand, _t2));
-        _wrist.copy(_clasp);
-        _wrist.x += 0.13 * unit * s;                      // a palm's thickness to its own side
-        _n.subVectors(_wrist, _shoulder);
-        const dist = THREE.MathUtils.clamp(_n.length(), Math.abs(l1 - l2) + 0.005, l1 + l2 - 0.005);
-        _n.normalize();
-        const along = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
-        const out = Math.sqrt(Math.max(0, l1 * l1 - along * along));
-        // The elbow hangs down and out to the side.
-        _pole.set(0.8 * s, -1, -0.1);
-        _pole.addScaledVector(_n, -_pole.dot(_n)).normalize();
-        _elbow.copy(_shoulder).addScaledVector(_n, along).addScaledVector(_pole, out);
-        f._aimBone(arm, fore, _dir.subVectors(_elbow, _shoulder), rootQ, 1);
-        f._aimBone(fore, hand, _dir.subVectors(_wrist, this.local(fore, _t1)), rootQ, 1);
-        f._aimBone(hand, B[`${side}handmiddle1`], _dir.set(-0.16 * s, 0.9, 0.42), rootQ, 1);
-    }
-
-
-    /** Stand the champion's own blade (or axe) upright in the earth between them and the fire. */
-    plantWeapon() {
-        const f = this.warrior;
-        const rig = f.swordRig;
-        if (!rig || !rig.group) return;
-        const grp = rig.group;
-        grp.visible = true;
-
-        // How far the weapon reaches past the grip, measured on the weapon itself.
-        grp.position.set(0, 0, 0);
-        grp.quaternion.identity();
-        f.root.updateMatrixWorld(true);
-        _m.copy(grp.matrixWorld).invert();
-        const reach = new THREE.Box3();
-        grp.traverse((o) => {
-            if (!o.isMesh || !o.geometry) return;
-            if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-            reach.union(_box.copy(o.geometry.boundingBox).applyMatrix4(_m2.multiplyMatrices(_m, o.matrixWorld)));
-        });
-        const tip = (reach.isEmpty() ? rig.bladeLen || 1 : reach.max.y) * grp.scale.y;
-
-        // Point down, the cross-guard square to the camera, leaning a hand's breadth.
-        _y.set(0.06, -1, -0.07).normalize();
-        _x.set(1, 0, 0).addScaledVector(_y, -_y.x).normalize();
-        _z.crossVectors(_x, _y);
-        _q.setFromRotationMatrix(_m.makeBasis(_x, _y, _z));
-        grp.quaternion.copy(f.root.getWorldQuaternion(_rootQ).invert()).multiply(_q);
-
-        // An axe rests on its head; a sword is driven in for a fifth of its length.
-        const sink = rig.isAxe ? 0.03 : 0.2;
-        const yaw = f.root.rotation.y;
-        _t1.copy(f.root.position);
-        _t1.x += Math.sin(yaw) * 0.86;
-        _t1.z += Math.cos(yaw) * 0.86 + 0.16;
-        _t1.y = this.game.world.heightFn(_t1.x, _t1.z) + tip * (1 - sink);
-        grp.position.copy(f.root.worldToLocal(_t1));
+        this.warrior = new VigilWarrior(f, this.anchors, this.game.world.heightFn);
     }
 
     // =====================================================================
@@ -569,32 +472,55 @@ export class Interlude {
         let lookY;
         if (wide) {
             cx = kneel.x + 0.5 * tanHalf * dist * cam.aspect;            // the warrior a quarter of the way across
-            lookY = 1.18;
+            lookY = 1.32 + 0.055 * (dist + 0.6);                         // and low in the frame, under the moon
         } else {
             dist = Math.max(dist, 2.1 / (tanHalf * cam.aspect));         // far enough back to hold warrior and fire
             cx = (kneel.x + fire.x) / 2;
             lookY = 1.3 + 0.2 * tanHalf * dist;                          // the camp sits in the lower part of the frame
         }
-        cam.position.set(cx + Math.sin(t * 0.19) * 0.07, 1.32 + Math.sin(t * 0.15) * 0.03, kneel.z + dist);
-        cam.lookAt(cx, lookY, kneel.z - 0.6);
+        _pos.set(cx + Math.sin(t * 0.19) * 0.07, 1.32 + Math.sin(t * 0.15) * 0.03, kneel.z + dist);
+        _look.set(cx, lookY, kneel.z - 0.6);
+        let risen = 0;
+        if (this.riseFrom && (this.phase === 'rising' || this.phase === 'leaving')) {
+            // As they rise the camera comes round in front of them, low down, and looks up.
+            const r = this.phase === 'rising' ? this.t : RISE.end + this.t;
+            risen = ease(0.05, RISE.cry - 0.1, r);
+            // From the knees to the point of the blade, clear of the cinema bars.
+            const low = 0.42 * this.warrior.unit;
+            const high = this.warrior.bladeTop + 0.16;
+            const creep = 1 - 0.03 * Math.max(0, r - RISE.cry);          // still drawing nearer while the blade is up
+            const far = Math.max((high - low) / 2 / (tanHalf * 0.74), 1.15 / (tanHalf * cam.aspect)) * creep;
+            const eye = 0.62;
+            _to.set(kneel.x + 0.1 + 0.47 * far, eye, kneel.z + 0.88 * far);
+            _pos.lerpVectors(this.riseFrom.pos, _to, risen);
+            _to.set(kneel.x + 0.1, (high + low) / 2 - 0.1, kneel.z);
+            _look.lerpVectors(this.riseFrom.look, _to, risen);
+        }
+        cam.position.copy(_pos);
+        cam.lookAt(_look);
         cam.updateMatrixWorld();
+        this.lookAt.copy(_look);
         g.lightFocus.set(kneel.x + 0.5, 1.0, kneel.z);
         g.heroLight.intensity = 0;
-        this.fill.position.set(kneel.x - 0.4, 1.7, kneel.z + 3.4);
-        this.fill.intensity = 15;
+        // Kneeling, it only lifts the shadows. Standing, it hangs where the raised blade throws it back to the camera.
+        this.fill.position.set(kneel.x - 0.4 - 0.9 * risen, 1.7 + 1.5 * risen, kneel.z + 3.4 - 0.5 * risen);
+        this.fill.intensity = 13 + 15 * risen;
     }
 
     animate(dt) {
-        this.poseKneel(Math.sin(this.night * 1.05));
+        if (this.phase === 'leaving' && this.riseFrom) this.warrior.rise(RISE.end + this.t, Math.sin(this.night * 1.6));
+        else this.warrior.kneel(Math.sin(this.night * 1.05));
         this.placeCamera();
+        this.anchors.camp.update(dt);
+        this.game.vfx.update(dt, null, null, null);
         this.game.world.update(dt, 0);
     }
 
     // =====================================================================
     // Sound
     // =====================================================================
-    /** Dry parchment unrolling, and the rods coming to rest. */
-    playUnroll() {
+    /** Dry parchment unrolling (or, faster, rolling up), and the rods coming to rest. */
+    playUnroll(span = 1) {
         const s = this.game.sound;
         if (s.muted) return;
         s.ensureContext();
@@ -607,15 +533,15 @@ export class Interlude {
         bp.type = 'bandpass';
         bp.Q.value = 0.7;
         bp.frequency.setValueAtTime(800, t);
-        bp.frequency.exponentialRampToValueAtTime(3000, t + 1.2);
+        bp.frequency.exponentialRampToValueAtTime(3000, t + 1.2 * span);
         const gain = ctx.createGain();
         gain.gain.setValueAtTime(0.0001, t);
-        gain.gain.exponentialRampToValueAtTime(0.085, t + 0.3);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.45);
+        gain.gain.exponentialRampToValueAtTime(0.085, t + 0.3 * span);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.45 * span);
         src.connect(bp).connect(gain).connect(s.sfxBus);
         src.start(t);
-        src.stop(t + 1.48);
-        for (const at of [1.3, 1.4]) {
+        src.stop(t + 1.48 * span);
+        for (const at of [1.3 * span, 1.3 * span + 0.1]) {
             const o = ctx.createOscillator();
             const knock = ctx.createGain();
             o.type = 'triangle';
@@ -652,6 +578,54 @@ export class Interlude {
                 o.stop(at + 2.7);
             }
         });
+    }
+
+    /** The weapon coming out of the ground: grit against steel, rising as it comes free. */
+    playDraw() {
+        const s = this.game.sound;
+        if (s.muted) return;
+        s.ensureContext();
+        const ctx = s.ctx;
+        if (!ctx || !s.noiseBuf) return;
+        const t = ctx.currentTime;
+        for (const [from, to, q, level, len] of [[320, 900, 0.8, 0.2, 0.34], [2600, 6800, 5, 0.1, 0.55]]) {
+            const src = ctx.createBufferSource();
+            src.buffer = s.noiseBuf;
+            const band = ctx.createBiquadFilter();
+            band.type = 'bandpass';
+            band.Q.value = q;
+            band.frequency.setValueAtTime(from, t);
+            band.frequency.exponentialRampToValueAtTime(to, t + len);
+            const gain = ctx.createGain();
+            gain.gain.setValueAtTime(0.0001, t);
+            gain.gain.exponentialRampToValueAtTime(level, t + 0.05);
+            gain.gain.exponentialRampToValueAtTime(0.0001, t + len);
+            src.connect(band).connect(gain).connect(s.sfxBus);
+            src.start(t, Math.random() * 0.4);
+            src.stop(t + len + 0.02);
+        }
+    }
+
+    /** Steel singing as the blade stops against the sky. */
+    playRing() {
+        const s = this.game.sound;
+        if (s.muted) return;
+        s.ensureContext();
+        const ctx = s.ctx;
+        if (!ctx) return;
+        const t = ctx.currentTime;
+        for (const [freq, level, len] of [[1870, 0.028, 1.5], [2960, 0.02, 1.2], [4410, 0.012, 0.8], [5530, 0.007, 0.5]]) {
+            const o = ctx.createOscillator();
+            const gain = ctx.createGain();
+            o.type = 'sine';
+            o.frequency.value = freq;
+            gain.gain.setValueAtTime(0.0001, t);
+            gain.gain.exponentialRampToValueAtTime(level, t + 0.012);
+            gain.gain.exponentialRampToValueAtTime(0.0001, t + len);
+            o.connect(gain).connect(s.sfxBus);
+            o.start(t);
+            o.stop(t + len + 0.02);
+        }
     }
 
     /** Crickets somewhere out in the dark, under the crackle of the fire. */

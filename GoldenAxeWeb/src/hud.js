@@ -13,6 +13,7 @@ const tmpV = new THREE.Vector3();
 
 const STAT_LABELS = [['might', 'Might'], ['speed', 'Speed'], ['reach', 'Reach'], ['guard', 'Guard']];
 const QUALITY_OPTIONS = [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']];
+const PIPS_MOST = 6;             // lives shown one by one; more than this are counted
 
 export class Hud {
     constructor() {
@@ -26,13 +27,14 @@ export class Hud {
             queueSeg: $('queue-seg'), queueNote: $('queue-note'), queueChip: $('hud-queue'), queueField: $('queue-field'),
             continueWrap: $('continue-wrap'), continueBtn: $('btn-continue'), continueLabel: $('continue-label'), continueDetail: $('continue-detail'), chapterSaved: $('chapter-saved'), titleSettings: $('btn-title-settings'),
             hud: $('hud'), sigil: $('hud-sigil'), sigilLetter: $('hud-sigil-letter'), name: $('hud-name'),
-            revives: $('hud-revives'), hp: $('hud-hp'), hpGhost: $('hud-hp-ghost'), hpBar: $('hud-hp').parentElement,
+            lives: $('hud-lives'), hp: $('hud-hp'), hpGhost: $('hud-hp-ghost'), hpBar: $('hud-hp').parentElement,
             valor: $('hud-valor'), art: $('hud-art'), artName: $('hud-art-name'), artLevel: $('hud-art-level'),
             arrows: $('hud-arrows'), arrowsN: $('hud-arrows-n'), arrowsLabel: $('hud-arrows-label'),
             boss: $('boss'), bossName: $('boss-name'), bossEpithet: $('boss-epithet'), bossFill: $('boss-fill'), bossGhost: $('boss-ghost'),
             bossStatus: $('boss-status'), bossPhase: $('boss-phase'),
             wagon: $('wagon'), wagonName: $('wagon-name'), wagonDone: $('wagon-done'), wagonMark: $('wagon-mark'), wagonClock: $('wagon-clock'),
             wagonRoad: $('wagon-road'), wagonLock: $('wagon-lock'), wagonStatus: $('wagon-status'),
+            wagonOff: $('hud-wagon-off'), wagonOffText: $('hud-wagon-off-text'),
             grip: $('hud-grip'), gripFill: $('hud-grip-fill'),
             tally: $('hud-tally'), tallyCount: $('tally-count'), tallyPips: $('tally-pips'), tallyText: $('tally-text'),
             chapter: $('hud-chapter'), stage: $('hud-stage'), score: $('hud-score'), captives: $('hud-captives'), captivePips: $('hud-captive-pips'), pauseBtn: $('btn-pause'),
@@ -151,9 +153,9 @@ export class Hud {
      * Reflect the queued champion in the pause menu and under the health bar.
      * @param {number} current index of the hero now fighting
      * @param {number|null} queued index of the hero waiting to take over
-     * @param {number} revives revives left; with none, nobody can step in
+     * @param {number} lives lives left; with none, nobody can step in
      */
-    setQueuedHero(current, queued, revives) {
+    setQueuedHero(current, queued, lives) {
         if (!this.queueBtns) return;
         this.queueBtns.forEach((b, i) => {
             const on = queued === null ? i === current : i === queued;
@@ -162,10 +164,10 @@ export class Hud {
         });
         const first = (i) => this.heroes[i].name.split(' ')[0];
         this.el.queueNote.textContent = queued === null
-            ? 'Pick who steps in when your champion falls. Nothing changes until then, and it costs a revive like any other fall.'
-            : revives > 0
-                ? `${first(queued)} takes over when ${first(current)} falls. It costs a revive, as any fall does.`
-                : `${first(queued)} is ready, but there are no revives left: if ${first(current)} falls, the fight is over.`;
+            ? 'Pick who steps in when your champion falls. Nothing changes until then, and it costs a life like any other fall.'
+            : lives > 0
+                ? `${first(queued)} takes over when ${first(current)} falls. It costs a life, as any fall does.`
+                : `${first(queued)} is ready, but there are no lives left: if ${first(current)} falls, the fight is over.`;
         this.show(this.el.queueChip, queued !== null);
         if (queued !== null) this.el.queueChip.textContent = `Next: ${first(queued)}`;
     }
@@ -304,14 +306,22 @@ export class Hud {
         });
     }
 
-    setRevives(n, max) {
-        this.set('revives', `${n}/${max}`, () => {
-            this.el.revives.textContent = '';
-            for (let i = 0; i < max; i++) {
+    /**
+     * Lives left, as pips. Those gained on the way are added to the ones the campaign began with, so there is no
+     * most; when there are more than fit beside the name they are counted instead.
+     * @param {number} begun how many the campaign began with: these are shown hollow once they are spent
+     */
+    setLives(n, begun) {
+        this.set('lives', `${n}/${begun}`, () => {
+            const counted = n > PIPS_MOST;
+            this.el.lives.textContent = '';
+            for (let i = 0; i < (counted ? 1 : Math.max(n, begun)); i++) {
                 const p = document.createElement('i');
                 if (i < n) p.className = 'on';
-                this.el.revives.appendChild(p);
+                this.el.lives.appendChild(p);
             }
+            if (counted) this.el.lives.append(`\u00d7${n}`);
+            this.el.lives.title = `Lives left: ${n}`;
         });
     }
 
@@ -344,6 +354,9 @@ export class Hud {
     setCaravan(car, heroX = 0) {
         const on = Boolean(car && car.rolling);
         this.set('wagon', on, () => this.show(this.el.wagon, on));
+        // Out of the picture it is pointed to from the edge it lies beyond.
+        const out = on ? car.outOfPicture : 0;
+        this.set('wagonIsOff', out !== 0, (v) => this.show(this.el.wagonOff, v));
         if (!on) return;
         const el = this.el;
         this.set('wagonName', car.count, (n) => { el.wagonName.textContent = `Slave wagon \u00b7 ${n} inside`; });
@@ -357,8 +370,13 @@ export class Hud {
         });
         this.set('wagonHeld', car.stall > 0, (v) => el.wagon.classList.toggle('held', v));
         const off = Math.round(car.x - heroX);
-        const where = car.stall > 0 ? car.stallWhy : off > 8 ? `${off} m ahead` : off < -8 ? `${-off} m behind` : '';
-        this.set('wagonRoad', where, (v) => { el.wagonRoad.textContent = v; });
+        const way = Math.abs(off) > 8 || out ? `${Math.abs(off)} m ${off < 0 ? 'behind' : 'ahead'}` : '';
+        this.set('wagonRoad', car.stall > 0 ? car.stallWhy : way, (v) => { el.wagonRoad.textContent = v; });
+        if (out) {
+            this.set('wagonOff', out, (v) => el.wagonOff.classList.toggle('back', v < 0));
+            this.set('wagonOffLate', car.clock <= 15, (v) => el.wagonOff.classList.toggle('late', v));
+            this.set('wagonOffText', `Slave wagon ${Math.abs(off)} m`, (v) => { el.wagonOffText.textContent = v; });
+        }
         const left = car.lock / car.lockMax;
         this.set('wagonLock', Math.round(left * 300), () => {
             el.wagonLock.style.transform = `scaleX(${left.toFixed(3)})`;
@@ -368,10 +386,8 @@ export class Hud {
                 el.wagon.classList.add('struck');
             }
         });
-        this.set('wagonGuarded', car.guarded, (v) => {
-            el.wagon.classList.toggle('guarded', v);
-            el.wagonStatus.textContent = v ? 'Guarded' : 'Strike now';
-        });
+        this.set('wagonGuarded', car.guarded, (v) => el.wagon.classList.toggle('guarded', v));
+        this.set('wagonStatus', car.guarded ? 'Guarded' : out ? '' : 'Strike now', (v) => { el.wagonStatus.textContent = v; });
     }
 
     /**
@@ -682,11 +698,13 @@ export class Hud {
         this.el.optSfxVol.addEventListener('change', () => onSfxVolume(this.el.optSfxVol.value / 100, true));
     }
 
-    setSettings({ quality, activeQuality, sound, voice, shake, musicVolume, sfxVolume }) {
+    setSettings({ quality, activeQuality, renderStats, sound, voice, shake, musicVolume, sfxVolume }) {
         QUALITY_OPTIONS.forEach(([id], i) => this.qualityBtns[i].setAttribute('aria-checked', String(id === quality)));
-        this.el.qualityNote.textContent = quality === 'auto'
-            ? `Adapts to keep the frame rate smooth. Currently ${activeQuality}.`
-            : 'Fixed preset. Resolution still scales down under load.';
+        const { pixels, shown, native, samples } = renderStats;
+        const smoothing = samples ? `${samples}× MSAA + FXAA` : 'FXAA';
+        const preset = quality === 'auto' ? `Auto · ${activeQuality}` : activeQuality;
+        const size = pixels !== shown ? `${pixels}, sharpened up to ${shown}` : native ? `${pixels}, full resolution` : pixels;
+        this.el.qualityNote.textContent = `${preset} · ${size} · ${smoothing}`;
         this.el.optSound.checked = sound;
         this.el.optVoice.checked = voice;
         this.el.optShake.checked = shake;

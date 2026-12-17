@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { withRetry } from './loadRetry.js';
 import { ROAD_MIN_Z, ROAD_MAX_Z } from './world.js';
+import { lightAsFighter } from './render/lights.js';
 
 /**
  * The Horde's riders.
@@ -65,7 +66,7 @@ const GAITS = ['Walk', 'Trot', 'Gallop'];
 const reinMat = new THREE.LineBasicMaterial({ color: 0x2c1a10 });
 const REIN_STEPS = 10;
 
-class Horse {
+export class Horse {
     constructor(gltf) {
         this.root = new THREE.Group();
         const model = SkeletonUtils.clone(gltf.scene);
@@ -78,6 +79,7 @@ class Horse {
             o.receiveShadow = true;
             o.frustumCulled = false;
         });
+        lightAsFighter(model);
         this.mixer = new THREE.AnimationMixer(model);
         this.clips = {};
         this.pace = {};
@@ -97,6 +99,7 @@ class Horse {
         this.rearing = 0;       // seconds of it left
         this.name = '';
         this.beat = 0;
+        this.free = false;      // may leave the road: the raid in the opening comes down out of the hills
         this.play('Idle', 0);
         this.mixer.update(Math.random() * 3);
     }
@@ -142,7 +145,8 @@ class Horse {
     /** One frame on, at the speed and heading it has. @returns {boolean} whether a stride of a gallop or trot began */
     update(dt) {
         this.pos.x += Math.sin(this.yaw) * this.v * dt;
-        this.pos.z = clamp(this.pos.z + Math.cos(this.yaw) * this.v * dt, ROAD_MIN_Z + 0.2, ROAD_MAX_Z - 0.2);
+        this.pos.z += Math.cos(this.yaw) * this.v * dt;
+        if (!this.free) this.pos.z = clamp(this.pos.z, ROAD_MIN_Z + 0.2, ROAD_MAX_Z - 0.2);
         if (this.rearing > 0) {
             this.rearing -= dt;
         } else if (this.v > 0.25) {
@@ -205,7 +209,7 @@ class Horse {
 }
 
 // ---------------------------------------------------------------------------
-class Rider {
+export class Rider {
     constructor(fighter, horse) {
         this.f = fighter;
         this.horse = horse;

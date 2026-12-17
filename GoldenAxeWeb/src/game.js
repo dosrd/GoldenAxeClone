@@ -11,6 +11,7 @@ import { VfxManager } from './vfx.js';
 import { GraveFx } from './graveFx.js';
 import { Fighter3D, loadCachedModel } from './fighter.js';
 import { CombatDirector } from './ai.js';
+import { FightCamera } from './fightCamera.js';
 import { BossMoves } from './bossMoves.js';
 import { Hud } from './hud.js';
 import { LootRunner } from './runner.js';
@@ -20,6 +21,9 @@ import { preloadWarHorse } from './warHorse.js';
 import { Cavalry, preloadCavalry } from './cavalry.js';
 import { Interlude } from './interlude.js';
 import { Finale } from './finale.js';
+import { Prologue } from './prologue.js';
+import { Scoreboard } from './scoreboard.js';
+import { formatTime, newId } from './highScores.js';
 import {
     HEROES, ENEMY_ARCHETYPES, CAPTIVE_MODELS, STAGES, DIFFICULTIES, HERO_POWER_NAME,
     VALOR_MAX, ART_LEVELS, ART_UNIT_POWER, ART_REACH, ART_LOCKOUT, RUNNER_MODEL, MELEE_DAMAGE, stageCaptives, stageNeed, rescueTitle, RESCUE_NEED,
@@ -28,15 +32,25 @@ import {
 const SETTINGS_KEY = 'ziklag.settings.v1';
 const SAVE_KEY = 'ziklag.save.v1';
 // Campaign totals carried in a save, written at the start of every chapter.
-const SAVED_STATS = ['score', 'kills', 'bestCombo', 'damageTaken', 'revivesUsed', 'captivesFreed', 'captivesLost', 'rescueStreak', 'rescueBoon', 'parries', 'campaignTime', 'valor', 'bonusMaxHp'];
+const SAVED_STATS = ['score', 'kills', 'bestCombo', 'damageTaken', 'revivesUsed', 'captivesFreed', 'captivesLost', 'rescueStreak', 'rescueBoon', 'lives', 'parries', 'campaignTime', 'attacksUsed', 'valor', 'bonusMaxHp'];
 // What a chapter played again is put back to.
-const CHAPTER_START_STATS = ['captivesFreed', 'captivesLost', 'rescueStreak', 'rescueBoon', 'score', 'valor', 'bonusMaxHp'];
+const CHAPTER_START_STATS = ['captivesFreed', 'captivesLost', 'rescueStreak', 'rescueBoon', 'lives', 'score', 'valor', 'bonusMaxHp'];
 const RESCUE_SCORE = 1000;       // for each person freed, before the streak
 const VALOR_CAP = VALOR_MAX * ART_LEVELS;
 const SPOILS_TIME = 5;           // seconds to gather the rewards once the last boss is down; then the chapter ends
 const SPOILS_LEAST = 2.4;        // never sooner than this, even with everything picked up
 const CIRCLE_DRAIN = 0.2;        // share of the hero's full health a boss's burning circle takes each second (times enemyDamage)
 const CIRCLE_TICK = 0.25;
+// How near the hero somebody has to be for the view to make room for him.
+const FIGHT_REACH = 8;
+const STRIKE_REACH = 10.5;       // a boss, a rider, or anybody who can shoot, throw or cast from there
+const RUN_ON = 0.4;              // seconds sooner that it makes room for somebody he is running at
+// How far up the road from where a fight is held the hero can go. It is to the edge of the picture, whatever its shape,
+// but never less than the first of these, nor so far as the second, where the next wagon's guards are waiting.
+const HELD_LEAST = 7.6;
+const HELD_MOST = 10.5;
+const ENTRY_ROOM = 5;            // nobody walks into the picture nearer to the hero than this
+const WALK_ON = 2.5;             // a click at the very edge of the picture takes him this much further than that
 // The select screen's line-up: evenly spread and centred, closing up as the company grows.
 const HERO_GAP = Math.min(2.5, 8 / Math.max(1, HEROES.length - 1));
 const HERO_XS = HEROES.map((_, i) => (i - (HEROES.length - 1) / 2) * HERO_GAP);
@@ -93,6 +107,8 @@ class Game {
         this.grapple = new Grapple(this);
         this.interlude = new Interlude(this);   // the night vigil shown between chapters
         this.finale = new Finale(this);         // the breaking of the great gate, when the last chapter is won
+        this.prologue = new Prologue(this);     // the opening: the raid on Ziklag, before the title screen
+        this.scoreboard = new Scoreboard();     // the player's name and the high scores
 
         this.playGroup = new THREE.Group();
         this.selectGroup = new THREE.Group();
@@ -104,11 +120,13 @@ class Game {
         // Soft key light that travels with the fight so fighters always read against the scene.
         this.heroLight = new VirtualLight(0xfff0de, 0, 15, 1.5);
         this.heroLight.priority = 3;
+        this.heroLight.soft = true;
         this.playGroup.add(this.heroLight);
 
         this.clock = new THREE.Clock();
         this.mode = 'LOADING';
         this.paused = false;
+        this.preview = false;        // only being looked at, with ?ending
         this.loadSeq = 0;
         this.chapterIsReady = false;
 
@@ -141,7 +159,9 @@ class Game {
         this.stageIdx = 0;
         this.stageMinX = -6;
         this.stageMaxX = 92;
-        this.camX = 0;
+        this.view = new FightCamera();
+        this.inFight = [];
+        this.camX = 0;               // the middle of the view
         this.waveIdx = 0;
         this.waveActive = false;
         this.spawningWave = false;
@@ -209,9 +229,12 @@ class Game {
         this.captivesFreed = 0;
         this.captivesLost = 0;
         this.rescueStreak = 0;       // wagons opened one after another, without one getting away
-        this.rescueBoon = 0;         // what the last chapter's rescues did to this one's revives: +1, 0 or -1
+        this.rescueBoon = 0;         // what the last chapter's rescues did to the hero's lives: +1, 0 or -1
+        this.lives = this.difficulty.revives;   // what this chapter was begun with; while it is played, the player's own count
         this.parries = 0;
         this.campaignTime = 0;
+        this.attacksUsed = 0;        // every blow, kick, shot, sweep and call on grace, whether it landed or not
+        this.runId = null;           // what a campaign goes by in the high scores; only one begun at Chapter I has it
         this.valor = 0;
         this.bonusMaxHp = 0;
     }
@@ -244,12 +267,26 @@ class Game {
     writeSave(stageIdx = this.stageIdx) {
         const d = { v: 2, hero: this.heroIdx, difficulty: this.difficulty.id, stage: stageIdx, stageId: STAGES[stageIdx].id, savedAt: Date.now() };
         for (const k of SAVED_STATS) d[k] = this[k];
+        if (this.runId) d.run = this.runId;
         try {
             localStorage.setItem(SAVE_KEY, JSON.stringify(d));
             return true;
         } catch {
             return false; // storage unavailable (private mode): the game still plays, it just cannot resume
         }
+    }
+
+    /**
+     * A chapter left half-way is played again from its start, but the time and the attacks already spent on it
+     * still count, as they do when it is lost and tried again.
+     */
+    bankEffort() {
+        if (this.prologue.active || this.preview || !['PLAYING', 'STAGE_CLEAR', 'END'].includes(this.mode)) return;
+        const d = this.readSave();
+        if (!d || d.stage !== this.stageIdx) return;
+        d.campaignTime = this.campaignTime;
+        d.attacksUsed = this.attacksUsed;
+        try { localStorage.setItem(SAVE_KEY, JSON.stringify(d)); } catch { /* storage unavailable */ }
     }
 
     clearSave() {
@@ -277,7 +314,7 @@ class Game {
     continueCampaign() {
         if (this.mode !== 'TITLE') return;
         const d = this.readSave();
-        if (!d) return;
+        if (!d || this.scoreboard.askName(() => this.continueCampaign())) return;
         this.sound.ensureContext();
         this.sound.playUi(700);
         // The save gives the chapter, the difficulty and the tallies. The champion is whoever is picked on the
@@ -286,6 +323,9 @@ class Game {
         this.setDifficulty(d.difficulty);
         this.resetCampaignStats();
         for (const k of SAVED_STATS) if (typeof d[k] === 'number') this[k] = d[k];
+        // Saved when every chapter still gave a full set of lives: it has that set one last time.
+        if (typeof d.lives !== 'number') this.lives = Math.max(0, this.difficulty.revives + this.rescueBoon);
+        this.runId = d.run || null;
         this.loadStage(d.stage, {});
     }
 
@@ -308,21 +348,24 @@ class Game {
                 this.hud.setLoading(0.4 + (done / HEROES.length) * 0.2, 'Loading champions');
             })));
 
-            await this.world.preload((r, label) => this.hud.setLoading(0.6 + r * 0.36, label || 'Building the world'));
+            const share = this.prologue.due ? 0.22 : 0.36;       // the opening has people of its own to load
+            await this.world.preload((r, label) => this.hud.setLoading(0.6 + r * share, label || 'Building the world'));
 
-            this.hud.setLoading(0.97, 'Raising the gate');
+            this.hud.setLoading(0.61 + share, 'Raising the gate');
             await this.buildTitleScene();
-            await this.enterTitle();
+            if (!await this.prologue.begin((r) => this.hud.setLoading(0.83 + r * 0.17, 'Waking the village'))) await this.enterTitle();
             this.hud.setLoading(1, '');
             this.hud.hideLoading();
             this.renderer.setAnimationLoop(() => this.loop());
             // Preview a night vigil without playing up to it: ?vigil=4 shows the night before
-            // Chapter IV, and &hero=1..4 picks who kneels. Nothing is saved, and it ends at the title.
+            // Chapter IV. ?ending goes from the last chapter's title card straight to the breaking of the gate
+            // and the credits. &hero=1..5 picks the champion. Nothing is saved, and both end at the title.
             const query = new URLSearchParams(window.location.search);
-            if (query.has('vigil')) {
+            if (query.has('vigil') || query.has('ending')) {
                 const who = parseInt(query.get('hero'), 10);
                 if (who >= 1 && who <= HEROES.length) this.heroIdx = who - 1;
-                this.interlude.begin(clamp((parseInt(query.get('vigil'), 10) || 2) - 1, 1, STAGES.length - 1), { preview: true });
+                if (query.has('ending')) this.loadStage(STAGES.length - 1, { preview: true });
+                else this.interlude.begin(clamp((parseInt(query.get('vigil'), 10) || 2) - 1, 1, STAGES.length - 1), { preview: true });
             }
         } catch (err) {
             console.error('Boot failed:', err);
@@ -402,7 +445,8 @@ class Game {
     refreshSettingsUi() {
         this.hud.setSettings({
             quality: this.settings.quality,
-            activeQuality: this.pipeline.qualityName,
+            activeQuality: this.pipeline.quality.label,
+            renderStats: this.pipeline.stats(),
             sound: this.settings.sound,
             voice: this.settings.voice,
             shake: this.settings.shake,
@@ -426,7 +470,9 @@ class Game {
         });
         document.addEventListener('visibilitychange', () => {
             if (document.hidden && this.mode === 'PLAYING' && !this.paused) this.togglePause(true);
+            if (document.hidden) this.bankEffort();
         });
+        window.addEventListener('pagehide', () => this.bankEffort());
         this.canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
         this.canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
         window.addEventListener('pointerup', () => { this.mouseDown = false; });
@@ -440,7 +486,10 @@ class Game {
         this.camera.updateProjectionMatrix();
         this.pipeline.setSize(w, h);
         this.hud.resize(w, h);
-        if (this.paused) this.renderOnce();
+        if (this.paused) {
+            this.refreshSettingsUi();
+            this.renderOnce();
+        }
     }
 
     onQualityChanged(q, name) {
@@ -504,12 +553,12 @@ class Game {
         this.selectGroup.add(this.selectRing);
 
         // Key light for whoever is selected; a virtual light, so it costs no shader rebuild.
-        this.selectLight = new VirtualLight(0xffe2b8, 110, 10, 1.6);
+        this.selectLight = new VirtualLight(0xffe2b8, 68, 4.8, 1.6);
         this.selectLight.priority = 6;
         this.selectLight.position.set(HERO_XS[this.heroIdx], 3.1, 3.2);
         this.selectGroup.add(this.selectLight);
         // Soft wash so those who are not selected still read clearly.
-        const wash = new VirtualLight(0xffd2a6, 300, 26, 1.5);
+        const wash = new VirtualLight(0xffd2a6, 168, 26, 1.5);
         wash.priority = 5;
         wash.position.set(0, 5.2, 7.5);
         this.selectGroup.add(wash);
@@ -519,10 +568,13 @@ class Game {
 
     async enterTitle() {
         const token = ++this.loadSeq;
+        this.bankEffort();
         this.interlude.cancel();
         this.finale.cancel();
+        this.prologue.cancel();
         this.mode = 'TITLE';
         this.paused = false;
+        this.preview = false;
         this.sound.startBgm('title');
         this.sound.setAmbience('fire');
         this.clearGameplay();
@@ -537,6 +589,7 @@ class Game {
         this.hud.hideDialog();
         this.hud.showHud(false);
         this.hud.showTitle(true);
+        this.scoreboard.onTitle();
         this.refreshContinue();
         this.camera.position.set(0, 2.6, 9.6);
         this.camera.lookAt(0, 1.4, -0.4);
@@ -603,9 +656,9 @@ class Game {
         this.selectRing.position.x += (targetX - this.selectRing.position.x) * k;
         this.selectLight.position.x += (targetX - this.selectLight.position.x) * k;
         // A hero may ask for a softer key light: bare skin takes it far more strongly than dark armour.
-        const keyLight = HEROES[this.heroIdx].selectLight ?? 1;
+        const keyLight = HEROES[this.heroIdx].selectLight ?? 0.7;
         this.selectLightScale = (this.selectLightScale ?? keyLight) + (keyLight - (this.selectLightScale ?? keyLight)) * k;
-        this.selectLight.intensity = (110 + Math.sin(t * 2.1) * 8) * this.selectLightScale;
+        this.selectLight.intensity = (68 + Math.sin(t * 2.1) * 3) * this.selectLightScale;
 
         this.selectFighters.forEach((f, i) => {
             f.mixer.update(dt);
@@ -637,10 +690,11 @@ class Game {
     // Campaign & chapter flow
     // =====================================================================
     beginCampaign() {
-        if (this.mode !== 'TITLE') return;
+        if (this.mode !== 'TITLE' || this.scoreboard.askName(() => this.beginCampaign())) return;
         this.sound.ensureContext();
         this.sound.playUi(700);
         this.resetCampaignStats();
+        if (this.hud.chapterIndex === 0) this.runId = newId();
         this.loadStage(this.hud.chapterIndex, {});
     }
 
@@ -695,10 +749,13 @@ class Game {
         this.shakeTimer = 0;
     }
 
-    async loadStage(stageIndex, { retry = false } = {}) {
+    /** @param {boolean} [opts.preview] the chapter's ending only, without the fights (see boot): nothing is saved */
+    async loadStage(stageIndex, { retry = false, preview = false } = {}) {
         const token = ++this.loadSeq;
+        this.preview = preview;
         this.interlude.cancel();
         this.finale.cancel();
+        this.prologue.cancel();
         const stage = STAGES[stageIndex];
         const hero = this.hero;
         this.stageIdx = stageIndex;
@@ -717,7 +774,8 @@ class Game {
         for (const k of CHAPTER_START_STATS) this.stageStart[k] = this[k];
         this.hud.showChapter({ kicker: stage.subtitle, title: stage.title, text: stage.chapter, note: this.rescueBrief(stage) });
         this.sound.stopBgm();
-        this.hud.setChapterSaved(this.writeSave());
+        if (preview) this.hud.el.chapterSaved.textContent = 'A look at the ending. Nothing is saved.';
+        else this.hud.setChapterSaved(this.writeSave());
 
         try {
             // Let the chapter card paint before the heavy work starts.
@@ -772,7 +830,7 @@ class Game {
             // Player
             const p = await this.buildHeroFighter(hero);
             if (token !== this.loadSeq) return;
-            p.lives = this.maxRevives;
+            p.lives = this.lives;
             p.setPosition(-2.5, 0, 0.2);
             p.setFacingInstant(true);
             this.playGroup.add(p.root);
@@ -781,6 +839,7 @@ class Game {
 
             this.stageMinX = stage.minX ?? -6;
             this.stageMaxX = stage.maxX ?? 92;
+            this.view.reset();
             this.camX = 0;
             this.waveIdx = 0;
             this.waveActive = false;
@@ -814,6 +873,7 @@ class Game {
             this.runner.root.visible = true;
             this.playGroup.add(this.runner.root);
             this.runnersLeft = stageIndex >= 3 ? 3 : 2;
+            this.lifeThief = Math.random() < 0.5 ? 1 : 2;   // which of them has the chapter's extra life; 0 once he has come
             this.runnerTimer = 9 + Math.random() * 6;
 
             // Everyone the last scene needs is built now, behind the title card, not while it plays.
@@ -866,8 +926,7 @@ class Game {
 
             this.hud.setHero(hero);
             this.hud.setStage(stage.subtitle, stage.title);
-            this.hud.setRevives(p.lives, this.maxRevives);
-            this.syncQueueUi();
+            this.syncLives();
             this.syncHud();
             this.hud.setChapterProgress(1);
             this.chapterIsReady = true;
@@ -878,9 +937,10 @@ class Game {
         }
     }
 
-    /** Revives a chapter starts with: the difficulty's, and one more or fewer for how the last chapter's rescues went. */
-    get maxRevives() {
-        return Math.max(0, this.difficulty.revives + this.rescueBoon);
+    /** Show the lives the hero has left, and in the pause menu what they mean for whoever waits to step in. */
+    syncLives() {
+        this.hud.setLives(this.player.lives, this.difficulty.revives);
+        this.syncQueueUi();
     }
 
     /** What the chapter card says about the people on this road, and what the last one's rescues earned. */
@@ -891,9 +951,11 @@ class Game {
             const wagons = stage.waves.filter((w) => w.caravan).length;
             const where = stage.env === 'palace' ? 'in the palace' : 'on this road';
             lines.push(`${['No', 'One', 'Two', 'Three', 'Four'][wagons] || wagons} slave wagon${wagons === 1 ? '' : 's'} ${where}, ${all} people inside. Free at least ${stageNeed(stage)}.`);
+            // What is at stake, said while something can still be done about it. After the last chapter there is nothing to spend a life on.
+            if (this.stageIdx + 1 < STAGES.length) lines.push(`Free them all to earn a life. Free fewer than ${stageNeed(stage)} and you lose one.`);
         }
-        if (this.rescueBoon > 0) lines.push('Nobody was lost in the last chapter: one extra revive.');
-        else if (this.rescueBoon < 0) lines.push('Too few were freed in the last chapter: one revive fewer.');
+        if (this.rescueBoon > 0) lines.push('Nobody was lost in the last chapter: one extra life.');
+        else if (this.rescueBoon < 0) lines.push('Too few were freed in the last chapter: one life fewer.');
         return lines;
     }
 
@@ -903,6 +965,10 @@ class Game {
         this.sound.ensureContext();
         this.sound.playUi(640);
         this.hud.hideChapter();
+        if (this.preview) {
+            this.previewEnding();
+            return;
+        }
         this.hud.showHud(true);
         this.clock.getDelta();
         if (stage.intro && stage.intro.length) {
@@ -913,6 +979,19 @@ class Game {
         } else {
             this.startFighting();
         }
+    }
+
+    /** The champion at the great gate with the Warlord down and everybody freed on the way, as if it had all been played. */
+    previewEnding() {
+        const { gate } = this.world;
+        this.sound.setAmbience(AMBIENCE_BY_ENV[STAGES[this.stageIdx].env] || 'wind');
+        this.captivesFreed = STAGES.reduce((n, stage) => n + stageCaptives(stage), 0);
+        this.player.setPosition(gate.x - 4, this.world.heightFn(gate.x - 4, 0.5), 0.5);
+        this.view.reset();
+        this.view.x = gate.x;
+        this.updateCamera(0);
+        this.clock.getDelta();
+        this.finale.begin();
     }
 
     advanceDialog() {
@@ -949,17 +1028,31 @@ class Game {
     // Waves & spawning
     // =====================================================================
     arena() {
-        const min = Math.max(this.stageMinX, this.camX - 8.2);
-        const max = this.waveActive ? Math.min(this.stageMaxX, this.waveLockX + 7.6) : this.stageMaxX;
+        // The hero may stand well over to one side of the view; there is always some ground behind him.
+        const min = Math.max(this.stageMinX, Math.min(this.camX - 8.2, this.player.pos.x - 2.5));
+        const max = this.waveActive ? Math.min(this.stageMaxX, this.waveLockX + HELD_LEAST) : this.stageMaxX;
         return { min, max };
     }
 
+    /** Where the hero stands, for the view: on the ground under him, so that it does not move when he jumps. */
+    heroSpot() {
+        const { pos, floorY } = this.player;
+        return { x: pos.x, y: Math.min(pos.y, Math.max(0, floorY)), z: pos.z };
+    }
+
     /**
-     * Where the hero and the fight are held. On broken ground a fight stays on the level
-     * stretch around its lock point: nobody is fought on a ledge or knocked into a ravine.
+     * Where the hero and the fight are held: up the road that is at the edge of the picture. On broken ground a
+     * fight stays on the level stretch around its lock point: nobody is fought on a ledge or knocked into a ravine.
      */
     fightArena() {
         const a = this.arena();
+        const edge = this.view.edge(this.heroSpot());
+        if (this.waveActive) {
+            const far = clamp(Math.max(0, this.camX - this.waveLockX) + edge, HELD_LEAST, HELD_MOST);
+            a.max = Math.min(this.stageMaxX, this.waveLockX + far);
+        }
+        // Where the road begins as well, though not in the village, where houses stand round the practice ground.
+        if (!this.prologue.active) a.min = Math.min(a.min, Math.max(this.camX - edge, -HELD_MOST));
         const terrain = this.world.terrain;
         if (!terrain || !this.waveActive) return a;
         const zone = terrain.flatZone(this.waveLockX);
@@ -997,6 +1090,9 @@ class Game {
 
     /** Someone who came with a slave wagon joins the fight where he stands. */
     enlistEnemy(e) {
+        // A wagon out of view keeps its men hidden, and an arrow can reach it there. Once one of them is in the
+        // fight the wagon no longer shows or hides him, so he has to be shown here.
+        e.root.visible = true;
         this.enemies.push(e);
         this.director.onEnemySpawn(e);
         e.brain.state = 'CIRCLE';
@@ -1025,7 +1121,7 @@ class Game {
 
             // Enter from off screen, alternating sides; early in a stage there is no room behind the player.
             let side = i % 2 === 0 ? 1 : -1;
-            const leftX = this.camX - 10.6 - left * 1.5;
+            const leftX = this.entryX(-1) - left * 1.5;
             if (side < 0 && leftX < this.stageMinX - 2.5) side = 1;
             let spawnX;
             let spawnZ = ((i % 3) - 1) * 1.45;
@@ -1045,7 +1141,7 @@ class Game {
                 riseDelay = 0.55 + risen * 0.4;
                 risen++;
             } else if (side > 0) {
-                spawnX = Math.max(this.camX + 10.6, this.waveLockX + 9.0) + right * 1.6;
+                spawnX = Math.max(this.entryX(1), this.waveLockX + 9.0) + right * 1.6;
                 right++;
             } else {
                 spawnX = leftX;
@@ -1118,8 +1214,12 @@ class Game {
         if (!stage || this.waveActive || this.spawningWave || this.waveIdx >= stage.waves.length) return;
         const wave = stage.waves[this.waveIdx];
         const car = wave.caravan ? this.caravans.find((c) => c.wave === wave) : null;
-        // A wagon's guards see the hero coming a little sooner, and sooner still if they are shot at.
-        if (this.player.pos.x < wave.lockX - (car ? 7.0 : 6.0) && !(car && car.provoked)) {
+        // A wagon's guards see the hero coming a little sooner, and sooner still if they are shot at. But the wagon never
+        // sets off before the player has it in the picture: straight out of another fight the hero can be well over to
+        // one side of that, and then he goes on a step or two first.
+        const gap = wave.lockX - this.player.pos.x;
+        const met = car ? (gap <= 7 || car.provoked) && (!car.outOfPicture || gap < 3) : gap <= 6;
+        if (!met) {
             this.hud.setAdvance(true);
             return;
         }
@@ -1314,19 +1414,21 @@ class Game {
     }
 
     /**
-     * A chapter is over. Everyone freed, and the next one is begun with a revive to spare;
-     * too few, and with one fewer.
+     * A chapter is over. The hero goes on with the lives he has left, for the rest of the campaign: nothing gives
+     * them back but freeing everyone, which earns one more, and the scavenger's hidden pill (updateRunner).
+     * Too few freed costs him one.
      */
     settleRescues() {
         const { all, need, freed } = this.rescueTally();
-        this.rescueBoon = 0;
+        const grade = !all ? 0 : freed >= all ? 1 : freed < need ? -1 : 0;
+        this.lives = Math.max(0, this.player.lives + grade);
+        this.rescueBoon = this.lives - this.player.lives;   // with none left there is none to take
         if (!all) return;
         const more = this.stageIdx + 1 < STAGES.length;
-        this.rescueBoon = freed >= all ? 1 : freed < need ? -1 : 0;
         let text = 'Enough came home.';
-        if (freed >= all) text = more ? 'Nobody was lost. One extra revive in the next chapter.' : 'Nobody was lost.';
-        else if (freed < need) text = more ? `${need} were needed. One revive fewer in the next chapter.` : `${need} were needed.`;
-        this.hud.showTally({ freed, all, need, text, grade: this.rescueBoon });
+        if (freed >= all) text = more ? 'Nobody was lost. One extra life.' : 'Nobody was lost.';
+        else if (freed < need) text = more && this.rescueBoon ? `${need} were needed. One life fewer.` : `${need} were needed.`;
+        this.hud.showTally({ freed, all, need, text, grade });
     }
 
     /**
@@ -1642,6 +1744,12 @@ class Game {
         this.score += 1000;
         this.hud.setAdvance(false);
         const last = this.stageIdx + 1 >= STAGES.length;
+        if (last) {
+            this.scoreboard.finish(this.runId && {
+                run: this.runId, freed: this.captivesFreed, captives: this.captivesFreed + this.captivesLost,
+                timeMs: Math.round(this.campaignTime * 1000), attacks: this.attacksUsed, difficulty: this.difficulty.id,
+            });
+        }
         const victory = stage.standard ? 'The banner of Ziklag is yours' : 'Chapter complete';
         this.hud.banner(last ? 'The Warlord has fallen' : victory, { kicker: stage.title, dur: 3.0 });
     }
@@ -1671,7 +1779,7 @@ class Game {
         // Over the last scene the card is lighter, so the people can still be seen coming out behind it.
         const overFinale = victory && this.finale.active;
         document.getElementById('screen-end').classList.toggle('over-finale', overFinale);
-        if (victory) this.clearSave(); // the campaign is finished; there is nothing left to resume
+        if (victory && !this.preview) this.clearSave(); // the campaign is finished; there is nothing left to resume
         if (victory) this.sound.startBgm(overFinale ? 'triumph' : 'victory');
         else this.sound.stopBgm();
 
@@ -1681,8 +1789,6 @@ class Game {
         if (this.difficulty.id === 'story') points -= 8;
         if (!enough) points = Math.min(points, 55);   // however well the fights went, too few came home
         const rating = !victory ? '—' : points >= 90 ? 'S' : points >= 74 ? 'A' : points >= 56 ? 'B' : 'C';
-        const mins = Math.floor(this.campaignTime / 60);
-        const secs = Math.floor(this.campaignTime % 60);
 
         this.hud.showHud(false);
         this.hud.showEnd({
@@ -1699,12 +1805,14 @@ class Game {
                 ['Enemies felled', String(this.kills)],
                 ['Best combo', String(this.bestCombo)],
                 ['Parries', String(this.parries)],
-                ['Revives used', String(this.revivesUsed)],
+                ['Lives used', String(this.revivesUsed)],
+                ['Attacks used', this.attacksUsed.toLocaleString('en-US')],
                 ['Difficulty', this.difficulty.name],
-                ['Time', `${mins}:${String(secs).padStart(2, '0')}`],
+                ['Time', formatTime(this.campaignTime * 1000)],
             ],
             primaryLabel: victory ? 'Play again' : 'Retry chapter',
         });
+        this.scoreboard.showResult(victory && !this.preview);
     }
 
     onEndPrimary() {
@@ -1714,7 +1822,8 @@ class Game {
         this.hud.hideEnd();
         if (this.endVictory) {
             this.resetCampaignStats();
-            this.loadStage(0, {});
+            this.runId = newId();
+            this.loadStage(this.preview ? this.stageIdx : 0, { preview: this.preview });
         } else {
             this.revivesUsed = 0;
             this.damageTaken = 0;
@@ -1725,7 +1834,7 @@ class Game {
     togglePause(force) {
         const want = force === undefined ? !this.paused : force;
         if (want === this.paused) return;
-        if (want && this.mode !== 'PLAYING') return;
+        if (want && (this.mode !== 'PLAYING' || this.prologue.active)) return;
         this.paused = want;
         if (want) {
             this.keys.clear();
@@ -1743,10 +1852,12 @@ class Game {
     // Input
     // =====================================================================
     onKeyDown(e) {
+        if (this.scoreboard.onKey(e)) return;
         const code = e.code;
         if (e.target && e.target.type === 'range') return;
         if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) e.preventDefault();
         if (e.metaKey || e.ctrlKey || e.altKey) return;
+        if (this.prologue.onKey(e)) return;
         const inField = e.target && (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT');
 
         if (this.paused) {
@@ -1909,8 +2020,12 @@ class Game {
 
     pickGroundPoint() {
         if (!this.raycaster.ray.intersectPlane(this.groundPlane, this.mouseHitPt)) return null;
-        const { min, max } = this.arena();
-        return v3(clamp(this.mouseHitPt.x, min, max), 0, clamp(this.mouseHitPt.z, ROAD_MIN_Z, ROAD_MAX_Z));
+        const { min, max } = this.fightArena();
+        const z = clamp(this.mouseHitPt.z, ROAD_MIN_Z, ROAD_MAX_Z);
+        // There is road past the edge of the picture: a click there is to go on, not to stop at it.
+        const off = this.mouseHitPt.x - this.camX;
+        const on = Math.abs(off) > this.view.edge({ y: 0, z }) ? Math.sign(off) * WALK_ON : 0;
+        return v3(clamp(this.mouseHitPt.x + on, min, max), 0, z);
     }
 
     onPointerDown(e) {
@@ -2349,7 +2464,8 @@ class Game {
         const at = v3(clamp(r.pos.x + (dx >= 0 ? 2.6 : -2.6), min + 0.5, max - 0.5), 0, r.pos.z);
         this.vfx.spawnPickup(drop, at);
         this.vfx.spawnHitBurst(v3(r.pos.x, 0.8, r.pos.z + 0.2), 0x8fdcff, false);
-        this.pop(r.pos, drop === 'valor' ? `${HERO_POWER_NAME} flask` : 'Provisions', 'note', 1.6);
+        this.pop(r.pos, drop === 'valor' ? `${HERO_POWER_NAME} flask` : drop === 'life_pill' ? 'A hidden life' : 'Provisions', 'note', 1.6);
+        if (drop === 'life_pill') this.sound.playUi(1320);
         this.score += 100;
         return true;
     }
@@ -2358,7 +2474,7 @@ class Game {
         const r = this.runner;
         if (!r) return;
         if (r.active) {
-            r.update(dt, this.camX);
+            r.update(dt, this.camX, this.outOfSight() + 1.9);
             const terrain = this.world.terrain;
             if (terrain) {
                 // The scavenger knows the ground: it scrambles over rock and hops the ravines.
@@ -2373,9 +2489,16 @@ class Game {
             return;
         }
         // Shows up between the opening fight and the boss, never while magic is in the air.
-        if (this.runnersLeft <= 0 || this.waveIdx < 1 || this.bossEnemy || this.spoils || this.magicFreezeTimer > 0 || (this.caravan && this.caravan.rolling)) return;
-        this.runnerTimer -= dt;
-        if (this.runnerTimer > 0) return;
+        if (this.runnersLeft <= 0 || this.waveIdx < 1 || this.spoils || this.magicFreezeTimer > 0 || (this.caravan && this.caravan.rolling)) return;
+        // Every chapter has its extra life. If the hero was too quick for the one who has it, he comes now, before the boss is upon them.
+        const overdue = this.lifeThief > 0 && this.waveIdx >= STAGES[this.stageIdx].waves.length - 1;
+        if (!overdue) {
+            if (this.bossEnemy) return;
+            this.runnerTimer -= dt;
+            if (this.runnerTimer > 0) return;
+        }
+        const hasLife = overdue || this.lifeThief === 1;
+        this.lifeThief = hasLife ? 0 : Math.max(0, this.lifeThief - 1);
         this.runnersLeft--;
         this.runnerTimer = 22 + Math.random() * 14;
         const side = Math.random() < 0.5 ? 1 : -1;
@@ -2383,7 +2506,12 @@ class Game {
         // Two health pills each: they are the only healing in the game. The last in the list is knocked loose first.
         const carried = Math.random() < 0.5 ? ['valor', 'health_pill', 'valor', 'health_pill'] : ['valor', 'health_pill', 'health_pill', 'valor'];
         if (this.stageIdx >= 3) carried.unshift('valor');
-        r.spawn(this.camX + side * 10.6, z, -side, carried);
+        if (hasLife) {
+            // In place of a flask, so that his rack gives nothing away, and deep enough to take two or three blows.
+            carried.splice(carried.indexOf('valor'), 1);
+            carried.splice(carried.length - (Math.random() < 0.5 ? 1 : 2), 0, 'life_pill');
+        }
+        r.spawn(this.camX + side * this.outOfSight(), z, -side, carried);
         this.sound.playUi(940);
         if (!this.runnerSeen) {
             this.runnerSeen = true;
@@ -2776,7 +2904,7 @@ class Game {
     }
 
     onBossMagic(e, bm, p) {
-        const { min, max } = this.arena();
+        const { min, max } = this.fightArena();
         const cx = clamp(p.pos.x + p.vel.x * 0.35, min + 1.5, max - 1.5);
         const cz = clamp(p.pos.z, ROAD_MIN_Z + 0.6, ROAD_MAX_Z - 0.6);
         this.vfx.spawnBossMagicZone(v3(cx, 0, cz), {
@@ -2874,6 +3002,14 @@ class Game {
             this.pop(pos, `+${HERO_POWER_NAME}`, 'valor', 1.4);
             return;
         }
+        if (type === 'life_pill') {
+            p.lives++;
+            this.syncLives();
+            this.vfx.spawnHitBurst(p.pos.clone().add(v3(0, 1.25, 0.2)), 0xffe08a, true);
+            this.vfx.spawnShockwave(p.pos, 2.6, 0xffe2a0, 0.5);
+            this.hud.banner('Extra life', { style: 'small', dur: 1.8 });
+            return;
+        }
         const heal = Math.round(p.maxHp * (type === 'food' ? 0.3 : 0.2));
         p.hp = Math.min(p.maxHp, p.hp + heal);
         this.vfx.spawnHitBurst(p.pos.clone().add(v3(0, 1.25, 0.2)), 0x52ff96, false);
@@ -2965,7 +3101,8 @@ class Game {
     // Frame
     // =====================================================================
     loop() {
-        let dt = Math.min(0.05, this.clock.getDelta());
+        const frameTime = this.clock.getDelta();
+        let dt = Math.min(0.05, frameTime);
         if (this.paused) return;
 
         switch (this.mode) {
@@ -2979,9 +3116,13 @@ class Game {
                     dt *= 0.35;
                 }
                 this.updateGameplay(dt);
+                if (this.prologue.active) this.prologue.lesson.update(dt);
                 break;
             case 'FINALE':
                 if (!this.finale.update(dt)) return;
+                break;
+            case 'PROLOGUE':
+                if (!this.prologue.update(dt)) return;
                 break;
             case 'DIALOG':
             case 'END':
@@ -3008,7 +3149,8 @@ class Game {
         }
 
         this.lightPool.update(this.lightFocus);
-        this.pipeline.render(this.scene, this.camera, dt);
+        // Slow motion changes animation time, but never the cost of a frame.
+        this.pipeline.render(this.scene, this.camera, dt, frameTime);
     }
 
     updateGameplay(dt) {
@@ -3030,8 +3172,11 @@ class Game {
         // How far off screen an enemy may stand. On broken ground the limit never sits in a
         // ravine, or it would drag whoever is waiting behind it over the edge.
         const terrain = this.world.terrain;
-        const foeMinX = terrain ? terrain.safeX(minX - 4, -1) : minX - 4;
-        const foeMaxX = terrain ? terrain.safeX(maxX + 5, 1) : maxX + 5;
+        const off = this.outOfSight() + 1.6;
+        const farLeft = Math.min(minX - 4, this.camX - off);
+        const farRight = Math.max(maxX + 5, this.camX + off);
+        const foeMinX = terrain ? terrain.safeX(farLeft, -1) : farLeft;
+        const foeMaxX = terrain ? terrain.safeX(farRight, 1) : farRight;
         const playing = this.mode === 'PLAYING';
 
         if (playing) {
@@ -3112,7 +3257,7 @@ class Game {
         for (let i = this.skyBirds.length - 1; i >= 0; i--) {
             const b = this.skyBirds[i];
             if ((playing && this.magicFreezeTimer <= 0) || !b.alive) {
-                b.update(dt, p, this.camX);
+                b.update(dt, p, this.camX, this.view.edge(this.heroSpot()) - 1);
                 if (b.pendingDrop) {
                     b.pendingDrop = false;
                     this.sound.playBirdScreech();
@@ -3226,6 +3371,7 @@ class Game {
         });
         f.maxHp += this.bonusMaxHp;
         f.hp = f.maxHp;
+        f.onAttack = () => { if (this.mode === 'PLAYING') this.attacksUsed++; };
         f.terrain = this.world.terrain;
         // The archer's quiver is filled once a chapter; coming back in after a fall does not refill it.
         if (hero.arrowsPerStage) f.setArrows(this.quivers.has(hero.id) ? this.quivers.get(hero.id) : hero.arrowsPerStage);
@@ -3234,7 +3380,7 @@ class Game {
 
     // ---- Changing champion ------------------------------------------------
     // A change is only ever queued. The next champion steps in when the current
-    // one falls, and that costs a revive like any other death, so it can never
+    // one falls, and that costs a life like any other death, so it can never
     // be used to top up health in the middle of a fight.
 
     /** Queue `idx` to take over at the next death; the current hero, or null, cancels the queue. */
@@ -3309,8 +3455,7 @@ class Game {
         this.kickHit.clear();
 
         this.hud.setHero(hero);
-        this.hud.setRevives(f.lives, this.maxRevives);
-        this.syncQueueUi();
+        this.syncLives();
         this.hud.banner(hero.name, { kicker: 'Takes up the fight', style: 'small', dur: 1.8 });
         this.voice.trigger(hero, 'start', { priority: true });
     }
@@ -3426,20 +3571,62 @@ class Game {
                 const dx = e.pos.x - p.pos.x;
                 if (Math.hypot(dx, e.pos.z - p.pos.z) < 4.2) e.takeHit(0, dx >= 0 ? 1 : -1, true);
             }
-            this.hud.setRevives(p.lives, this.maxRevives);
-            this.syncQueueUi();
+            this.syncLives();
             this.hud.banner('Rise', { kicker: p.lives === 0 ? 'Last stand' : '', style: 'small', dur: 1.4 });
         } else {
             this.showEnd(false);
         }
     }
 
+    /**
+     * How far from the middle of the view somebody has to be to be out of sight, at the back of the lanes people
+     * come in by, where the view is widest.
+     */
+    outOfSight() {
+        return Math.max(10.6, this.view.half({ y: 0, z: -1.5 }) + 0.6);
+    }
+
+    /** Where somebody comes in from, on one side: out of sight, and not on top of a hero who stands at that edge. */
+    entryX(side) {
+        const { x } = this.player.pos;
+        return this.camX + side * Math.max(this.outOfSight(), side * (x - this.camX) + ENTRY_ROOM);
+    }
+
+    /** Where everybody fighting the hero stands, hounds included: the view has to show them as well as him. */
+    foesInFight() {
+        const { x } = this.player.pos;
+        const on = clamp(this.player.vel.x, -9, 9) * RUN_ON;
+        const list = this.inFight;
+        list.length = 0;
+        const add = (pos, reach) => {
+            const off = pos.x - x;
+            if (Math.abs(off) < reach) list.push(pos);
+            else if (off * on > 0 && Math.abs(off) < reach + Math.abs(on)) list.push({ x: x + Math.sign(off) * reach, y: pos.y, z: pos.z });
+        };
+        for (const e of this.enemies) {
+            if (!e.isAlive() || e.state === 'FLEE') continue;
+            const coming = e.brain && e.brain.state === 'ENTER';      // still on his way in, he does not strike from afar yet
+            const far = e.isBoss || e.role === 'archer' || e.canThrowAxe || e.canThrowKnife || e.hasFireball;
+            const reach = e.state === 'MOUNTED' || (far && !coming) ? STRIKE_REACH : FIGHT_REACH;
+            add(e.pos, reach);
+        }
+        for (const d of this.wildDogs) {
+            if (d.alive && d.state !== 'FLEE') add(d.pos, FIGHT_REACH);
+        }
+        return list;
+    }
+
     updateCamera(dt) {
         const p = this.player;
         if (!p) return;
-        const maxCam = this.waveActive ? this.waveLockX : Math.max(0, this.stageMaxX - 10);
-        const desired = clamp(p.pos.x + 1.8, 0, maxCam);
-        this.camX += (desired - this.camX) * Math.min(1, dt * 5.2);
+        // On rock the view rides up with the hero, but it does not follow anyone down a ravine.
+        const stand = p.floorY > -5 ? Math.max(0, p.floorY) : this.camLift / 0.75;
+        this.camLift = (this.camLift ?? 0) + (stand * 0.75 - (this.camLift ?? 0)) * Math.min(1, dt * 3.2);
+        const lift = this.camLift;
+        const hold = this.waveActive ? this.waveLockX : Math.max(0, this.stageMaxX - 10);
+        const prize = this.caravan && this.caravan.rolling ? this.caravan.doorTarget.pos : null;
+        this.view.update(dt, this.camera, this.heroSpot(), this.foesInFight(), hold, this.waveActive, lift, prize, this.fightArena());
+        this.camX = this.view.x;
 
         let sx = 0;
         let sy = 0;
@@ -3450,13 +3637,7 @@ class Game {
             sy = (Math.random() - 0.5) * 2 * this.shakeMag * k;
             if (this.shakeTimer <= 0) this.shakeMag = 0;
         }
-        // On rock the view rides up with the hero, but it does not follow anyone down a ravine.
-        const stand = p.floorY > -5 ? Math.max(0, p.floorY) : this.camLift / 0.75;
-        this.camLift = (this.camLift ?? 0) + (stand * 0.75 - (this.camLift ?? 0)) * Math.min(1, dt * 3.2);
-        const lift = this.camLift;
-        this.camera.position.set(this.camX + sx, 4.6 + lift + sy, 13.0);
-        this.camera.lookAt(this.camX + sx * 0.4, 1.5 + lift, -0.5);
-        this.camera.updateMatrixWorld();
+        this.view.place(this.camera, sx, sy);
         this.lightFocus.set(p.pos.x, 1.2 + lift, p.pos.z);
         this.heroLight.intensity = 85 * ((this.world.env && this.world.env.heroLight) ?? 1);
         this.heroLight.position.set(p.pos.x + (p.facingRight ? 1.2 : -1.2), 3.4 + lift / 0.75, p.pos.z + 5.2);

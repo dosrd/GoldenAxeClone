@@ -7,6 +7,7 @@
  * Stage bosses speak on a second channel (manifest key `bosses`, then boss voice
  * id, then intro | taunt | enrage | gloat). A boss line silences the hero, and the
  * hero stays quiet until it has finished, so the two never talk over each other.
+ * The narrator and the opening film speak there as well: see `tell`.
  */
 export class HeroVoiceEngine {
     constructor(onSubtitle) {
@@ -51,6 +52,32 @@ export class HeroVoiceEngine {
         return Boolean(a && !a.paused && !a.ended);
     }
 
+    heroSpeaking() {
+        const a = this.activeAudio;
+        return Boolean(a && !a.paused && !a.ended);
+    }
+
+    /**
+     * Somebody who has no part in the fight speaks: the narrator, or the people of the opening film. The hero is
+     * silent meanwhile, as he is for a boss. The words are the caller's to show.
+     * @param {string} file the recording
+     */
+    tell(file) {
+        if (!this.enabled) return;
+        this.stopBoss();
+        if (this.heroSpeaking()) {
+            this.activeAudio.pause();
+            this.activeAudio.currentTime = 0;
+        }
+        const audio = this.bossAudio = this.getAudio(file);
+        try {
+            audio.currentTime = 0;
+            audio.play().catch(() => {});
+        } catch {
+            // It can be read, if it cannot be heard.
+        }
+    }
+
     stopBoss() {
         const a = this.bossAudio;
         if (!a) return;
@@ -88,7 +115,7 @@ export class HeroVoiceEngine {
             if (!force) return false;
             this.stopBoss();
         }
-        if (this.activeAudio && !this.activeAudio.paused && !this.activeAudio.ended) {
+        if (this.heroSpeaking()) {
             this.activeAudio.pause();
             this.activeAudio.currentTime = 0;
         }
@@ -128,6 +155,17 @@ export class HeroVoiceEngine {
         }
     }
 
+    /**
+     * Fetch a hero's lines for an event before they are wanted.
+     * @returns {string} the words of the first of them, or '' if the hero has none
+     */
+    preload(heroId, event) {
+        const pool = this.manifest?.[heroId]?.[event];
+        if (!pool || !pool.length) return '';
+        for (const item of pool) this.getAudio(item.file).load();
+        return pool[0].text;
+    }
+
     getAudio(url) {
         let a = this.audioCache.get(url);
         if (!a) {
@@ -142,7 +180,7 @@ export class HeroVoiceEngine {
     /**
      * Speak a line for a combat event, if the hero has something to say.
      * @param {object} heroDef the hero (its `id` selects the voice bank)
-     * @param {string} event select | start | hit | kill | hurt | block | magic | whirlwind | boss
+     * @param {string} event select | start | hit | kill | hurt | block | magic | whirlwind | boss | ready
      * @param {object} [o]
      * @param {boolean} [o.interrupt] speak now, over whatever hero line is playing and however recent the last one
      *   was: for the title screen, where each newly picked hero answers at once
@@ -156,7 +194,7 @@ export class HeroVoiceEngine {
         if (!interrupt && now - this.lastSpokeAt < minGap) return;
 
         // Never talk over a line that is still playing unless this one matters more.
-        if (this.activeAudio && !this.activeAudio.paused && !this.activeAudio.ended) {
+        if (this.heroSpeaking()) {
             if (!priority && !interrupt) return;
             this.activeAudio.pause();
             this.activeAudio.currentTime = 0;

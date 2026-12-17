@@ -202,7 +202,8 @@ export class SkyFirebird {
         return true;
     }
 
-    update(dt, player, camX) {
+    /** `reach` is how far from the middle of the view it may go after him: as far as he can, or he is safe there. */
+    update(dt, player, camX, reach = 5.6) {
         // Update trailing phoenix wing-fire embers
         for (let i = this.embers.length - 1; i >= 0; i--) {
             const e = this.embers[i];
@@ -256,7 +257,7 @@ export class SkyFirebird {
         if (this.retargetTimer <= 0 && player) {
             this.retargetTimer = 0.65 + Math.random() * 0.55;
             const offsetX = (Math.random() - 0.5) * 4.4;
-            this.targetX = Math.max(camX - 5.6, Math.min(camX + 5.6, player.pos.x + offsetX));
+            this.targetX = Math.max(camX - reach, Math.min(camX + reach, player.pos.x + offsetX));
             this.targetZ = Math.max(ROAD_MIN_Z + 0.35, Math.min(ROAD_MAX_Z - 0.35, player.pos.z + (Math.random() - 0.5) * 1.1));
         }
 

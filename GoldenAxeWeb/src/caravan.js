@@ -50,7 +50,8 @@ const CLIMB_TIME = 1.9;          // of those, how long the next driver takes to 
 const BOLT_SPEED = 9.5;
 const CAPTIVE_RUN = 5.6;
 const HEADROOM = 1.86;           // nobody in the box may stand taller, or the beam over the door hides his head
-const IN_VIEW = 21;              // metres from the camera beyond which nobody can see any of it
+const IN_VIEW = 21;              // metres from the camera beyond which nobody can see any of it...
+const LENGTH = 7;                // ...or this much past the edge of a picture wider than that
 const WHIP_TIME = 0.8;           // one crack of the driver's whip, and when in it the sound comes
 const WHIP_SNAP = 0.5;
 const LASH_LINKS = 9;
@@ -329,6 +330,13 @@ export class SlaveCaravan {
     /** The share of its road behind it: 0 at the start, 1 when it gets away. */
     get progress() {
         return 1 - this.clock / this.seconds;
+    }
+
+    /** Which way its door lies out of the picture: 1 up the road, -1 back along it, 0 when the player can see it. */
+    get outOfPicture() {
+        const { view, camX } = this.game;
+        const off = this.x - camX;
+        return Math.abs(off) < view.half({ y: 0, z: this.z }) ? 0 : Math.sign(off);
     }
 
     /** Whether someone standing at `p` is at the door, close enough to use a blade on the lock. */
@@ -681,7 +689,7 @@ export class SlaveCaravan {
         else if (this.state === 'WAITING' && live) this.watch();
         this.doorTarget.pos.x = this.x;
 
-        const near = Math.abs(this.x - g.camX) < IN_VIEW;
+        const near = Math.abs(this.x - g.camX) < Math.max(IN_VIEW, g.outOfSight() + LENGTH);
         this.setVisible(near);
         if (!near) {
             // Left behind, or well clear: nobody will see it again.
@@ -695,9 +703,12 @@ export class SlaveCaravan {
         this.pushBodies();
     }
 
-    /** An arrow among the guards before the hero is anywhere near: they do not stand and take it. */
+    /**
+     * An arrow among the guards before the hero is anywhere near: they do not stand and take it. One that has flown on
+     * up the road out of another fight goes unnoticed, or the wagon would be away before the player ever saw it.
+     */
     watch() {
-        if (this.provoked) return;
+        if (this.provoked || this.outOfPicture) return;
         for (const pr of this.game.vfx.heroProjectiles) {
             if (pr.pos.x > this.x - 3.4 && pr.pos.x < this.x + 6) {
                 this.provoked = true;
@@ -727,7 +738,8 @@ export class SlaveCaravan {
                 this.seatDrop = { f: this.spare, t: 0 };
                 this.spare = null;
                 this.seatDrop.f.playAnim('Run', true, 1.2, 0);
-                this.seatDrop.f.root.visible = true;
+                // Nobody moves him while the wagon is out of view, so he stays hidden until it is back.
+                this.seatDrop.f.root.visible = this.shown;
             }
             if (this.stall <= 0) {
                 this.stallWhy = '';

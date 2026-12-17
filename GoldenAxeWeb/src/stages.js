@@ -89,6 +89,7 @@ export const HEROES = [
         model: 'assets/models/Paladin_WProp_J_Nordstrom.glb',
         gearPreset: 'hero_axe',
         selectPose: 'PoseAxe',
+        selectLight: 0.36,   // keep the polished steel below the hall's bloom threshold
         selectBaseYaw: 0.18,
         scale: 1.22,
         hp: 128,
@@ -110,6 +111,7 @@ export const HEROES = [
         model: 'assets/models/Kachujin_G_Rosales.glb',
         gearPreset: 'hero_archer',
         selectPose: 'PoseArcher',
+        selectLight: 0.4,
         selectBaseYaw: 0.72,
         isArcherHero: true,
         arrowsPerStage: 100,  // one a shot (the sweep and the whirlwind are free); with none left she fights on with her sword

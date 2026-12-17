@@ -2,8 +2,12 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ATMOSPHERE, applyAtmosphereUniforms } from './render/pipeline.js';
+import { FIGHTER_LIGHT } from './render/lights.js';
 import { SkyDome } from './render/sky.js';
+import { makeFlame } from './fireFx.js';
 import { withRetry } from './loadRetry.js';
+import { Village } from './village.js';
+import { VigilCamp } from './vigilCamp.js';
 
 /**
  * Stage environments: real 3D terrain, photoscanned rocks and plants, masonry,
@@ -461,33 +465,73 @@ const TERRAIN_MAP = /* glsl */ `
     float lane = 1.0 - smoothstep( uLane.x, uLane.y, abs( tuv.y - uLane.w ) + wobble );
     vec2 uvA = tuv * uTile.x;
     vec2 uvB = tuv * uTile.y;
-    vec4 cA = texture2D( map, uvA );
-    // A second, much larger copy of the same texture hides the repeat.
-    vec4 cA2 = texture2D( map, uvA * 0.283 + vec2( 0.37, 0.11 ) );
-    cA = mix( cA, cA2, smoothstep( 0.3, 0.7, macro2 ) * 0.55 );
-    vec4 cB = texture2D( uMapB, uvB );
-    vec4 cB2 = texture2D( uMapB, uvB * 0.31 + vec2( 0.13, 0.57 ) );
-    cB = mix( cB, cB2, smoothstep( 0.35, 0.75, macro ) * 0.4 );
-    cB.rgb *= uLaneTint;
+    // The ground fills half the screen and has twelve textures to read, so each is read only where it shows.
+    // No colour in a picture is brighter than 1. Beyond these two bounds the blend below is therefore 0 or 1.
+    bool useA = lane < 0.92;
+    bool useB = ( lane - 0.5 ) * 2.4 + 0.5 + 0.5 * max( uLaneTint.r, max( uLaneTint.g, uLaneTint.b ) ) > 0.0;
+    // Inside a branch the graphics card cannot work out how far apart neighbouring pixels are, so it is told.
+    vec2 dxA = dFdx( uvA ), dyA = dFdy( uvA ), dxB = dFdx( uvB ), dyB = dFdy( uvB );
+    vec4 cA = vec4( 0.0 );
+    vec4 cB = vec4( 0.0 );
+    if ( useA ) {
+        cA = textureGrad( map, uvA, dxA, dyA );
+        // A second, much larger copy of the same texture hides the repeat.
+        float wide = smoothstep( 0.3, 0.7, macro2 ) * 0.55;
+        if ( wide > 0.0 ) cA = mix( cA, textureGrad( map, uvA * 0.283 + vec2( 0.37, 0.11 ), dxA * 0.283, dyA * 0.283 ), wide );
+    }
+    if ( useB ) {
+        cB = textureGrad( uMapB, uvB, dxB, dyB );
+        float wide = smoothstep( 0.35, 0.75, macro ) * 0.4;
+        if ( wide > 0.0 ) cB = mix( cB, textureGrad( uMapB, uvB * 0.31 + vec2( 0.13, 0.57 ), dxB * 0.31, dyB * 0.31 ), wide );
+        cB.rgb *= uLaneTint;
+    }
     float lumA = dot( cA.rgb, vec3( 0.333 ) );
     float lumB = dot( cB.rgb, vec3( 0.333 ) );
     float blend = clamp( ( lane - 0.5 ) * 2.4 + 0.5 + ( lumB - lumA ) * 0.5, 0.0, 1.0 );
     vec3 albedo = mix( cA.rgb, cB.rgb, blend );
     albedo *= mix( vec3( 1.0 ), uMacroTint, ( 1.0 - macro ) * uTile.z );
     albedo *= 0.84 + 0.32 * macro;
-    terrainArm = mix( texture2D( roughnessMap, uvA ).rgb, texture2D( uArmB, uvB ).rgb, blend );
-    terrainNrm = mix( texture2D( normalMap, uvA ).xyz, texture2D( uNormalB, uvB ).xyz, blend );
+    vec3 armA = vec3( 0.0 ), nrmA = vec3( 0.0 ), armB = vec3( 0.0 ), nrmB = vec3( 0.0 );
+    if ( blend < 1.0 ) {
+        armA = textureGrad( roughnessMap, uvA, dxA, dyA ).rgb;
+        nrmA = textureGrad( normalMap, uvA, dxA, dyA ).xyz;
+    }
+    if ( blend > 0.0 ) {
+        armB = textureGrad( uArmB, uvB, dxB, dyB ).rgb;
+        nrmB = textureGrad( uNormalB, uvB, dxB, dyB ).xyz;
+    }
+    terrainArm = mix( armA, armB, blend );
+    terrainNrm = mix( nrmA, nrmB, blend );
     // Steep ground turns to bare rock, projected from the side so it does not stretch.
     float cw = smoothstep( 0.3, 0.62, vTerrainX.x + ( macro2 - 0.5 ) * 0.3 );
     vec2 uvC = vec2( tuv.x + tuv.y * 0.55, vTerrainX.y * 1.15 ) * uCliff.w;
-    vec3 cC = texture2D( uMapC, uvC ).rgb;
-    cC = mix( cC, texture2D( uMapC, uvC * 0.37 + vec2( 0.21, 0.63 ) ).rgb, 0.4 );
-    albedo = mix( albedo, cC * uCliff.rgb * ( 0.8 + 0.4 * macro ), cw );
-    terrainArm = mix( terrainArm, texture2D( uArmC, uvC ).rgb, cw );
-    terrainNrm = mix( terrainNrm, texture2D( uNormalC, uvC ).xyz, cw );
+    vec2 dxC = dFdx( uvC ), dyC = dFdy( uvC );
+    if ( cw > 0.0 ) {
+        vec3 cC = textureGrad( uMapC, uvC, dxC, dyC ).rgb;
+        cC = mix( cC, textureGrad( uMapC, uvC * 0.37 + vec2( 0.21, 0.63 ), dxC * 0.37, dyC * 0.37 ).rgb, 0.4 );
+        albedo = mix( albedo, cC * uCliff.rgb * ( 0.8 + 0.4 * macro ), cw );
+        terrainArm = mix( terrainArm, textureGrad( uArmC, uvC, dxC, dyC ).rgb, cw );
+        terrainNrm = mix( terrainNrm, textureGrad( uNormalC, uvC, dxC, dyC ).xyz, cw );
+    }
     float wet = uWet.z * ( 1.0 - smoothstep( uWet.y * 0.55, uWet.y, abs( tuv.y - uWet.x ) + wobble * 0.5 ) );
     albedo *= mix( 1.0, 0.5, wet );
     terrainArm.g *= mix( 1.0, 0.32, wet );
+    #ifdef WAGON_RUTS
+        // The two iron rims compress the dirt. Fine gravel breaks up each lip.
+        float grit = tnoise( tuv * vec2( 7.0, 18.0 ) );
+        float centre = tuv.y + 2.3 + 0.24 * ( macro2 - 0.5 ) + ( grit - 0.5 ) * 0.045;
+        float edge = abs( centre ) - 1.0;
+        float wear = smoothstep( 0.12, 0.66, tnoise( tuv * vec2( 0.54, 1.7 ) ) + 0.18 * grit );
+        float rut = ( 1.0 - smoothstep( 0.025, 0.135, abs( edge ) ) ) * wear;
+        float shoulder = ( 1.0 - smoothstep( 0.06, 0.21, abs( edge ) ) ) * wear;
+        albedo *= 1.0 + 0.17 * shoulder - 0.62 * rut;
+        terrainNrm.y += sign( centre * edge ) * ( shoulder - rut ) * 0.14;
+        terrainArm.g *= 1.0 - 0.32 * rut;
+        // Small patches of damp ash catch the sunset across the street.
+        float damp = smoothstep( 0.52, 0.81, macro2 * 0.65 + tnoise( tuv * 1.3 ) * 0.28 + grit * 0.16 );
+        albedo *= 1.0 - 0.39 * damp;
+        terrainArm.g = max( 0.64, terrainArm.g * ( 1.0 - 0.35 * damp ) );
+    #endif
     diffuseColor.rgb *= albedo;
 }`;
 
@@ -613,8 +657,12 @@ void main() {
         gl_FragColor = vec4( t.rgb * tint * ( uGain * vFade * t.a * ( 1.0 - haze * 0.7 ) ), 1.0 );
     #elif defined( SMOKE ) || defined( MIST )
         float d = length( vUv - 0.5 ) * 2.0;
-        float a = smoothstep( 1.0, 0.15, d );
-        a *= 0.45 + 0.55 * pnoise( vUv * 3.5 + vSeed * 17.0 + vAge * 1.5 );
+        float billow = pnoise( vUv * 3.5 + vSeed * 17.0 + vAge * 1.5 );
+        #ifdef ASH_PLUME
+            float curl = pnoise( vUv * 8.0 + vec2( vSeed * 19.0, -vAge * 3.0 ) );
+            d += ( billow - 0.5 ) * 0.47 + ( curl - 0.5 ) * 0.18;
+        #endif
+        float a = ( 1.0 - smoothstep( 0.15, 1.0, d ) ) * ( 0.45 + 0.55 * billow );
         vec3 col = mix( uColor2, uColor, smoothstep( 0.0, 0.3, vAge ) );
         col = mix( col, uHaze, haze );
         gl_FragColor = vec4( col, a * vFade * uGain );
@@ -760,14 +808,14 @@ export class LaneTerrain {
 
 const ENVS = {
     // Dusk over the burned city: low sun behind the ruins on the left, cool sky fill from the front.
-    ashes: {
-        sunDir: V3(-0.62, 0.23, -0.75),
+    showcase: {
+        sunDir: V3(-0.56, 0.2, -0.8),
         sunColor: 0xffbe86, sunIntensity: 4.4,
         fillDir: V3(0.4, 0.45, 0.8), fillColor: 0xc6ceee, fillIntensity: 2.3,
         hemiSky: 0xa2acd8, hemiGround: 0x5c4c46, hemiIntensity: 1.5, envIntensity: 0.9,
         sky: { zenith: 0x25366a, horizon: 0xe8945c, ground: 0x30241e, sunColor: 0xffa860, sunStrength: 1.7, sunDisc: 30, horizonGlow: 0.7, cloudCover: 0.5, cloudLit: 0xffb890, cloudDark: 0x4a4058, cloudScale: 1.0 },
-        fog: { color: 0x94786c, density: 0.0062, falloff: 0.1, scatter: 0.38, sunColor: 0xffb884, floor: 0.2 },
-        look: { exposure: 1.0, bloom: 0.5, bloomThreshold: 1.15, shafts: 0.55, shaftColor: 0xffb478, dofFocus: 21, dofRange: 55, dofAmount: 0.8, contrast: 1.06, saturation: 1.02, vignette: 0.45, grain: 0.016, shadowTint: [0.94, 0.97, 1.07], highlightTint: [1.05, 1.0, 0.94] },
+        fog: { color: 0x94786c, density: 0.008, falloff: 0.1, scatter: 0.38, sunColor: 0xffb884, floor: 0.2 },
+        look: { exposure: 1.05, bloom: 0.26, bloomThreshold: 1.15, shafts: 0.6, shaftColor: 0xffb478, dofFocus: 13, dofRange: 22, dofAmount: 1.0, contrast: 1.06, saturation: 1.02, vignette: 0.55, grain: 0.016, shadowTint: [0.94, 0.97, 1.07], highlightTint: [1.05, 1.0, 0.94] },
         ground: { surround: 'burned_ground_01', lane: 'rocky_trail_02', tileA: 1 / 5.5, tileB: 1 / 4.2, tint: [1.5, 1.65, 1.9], laneTint: [0.6, 0.68, 0.8], macro: [0.62, 0.58, 0.56], macroAmt: 0.55, cliff: 'rock_boulder_dry', cliffTint: [0.6, 0.55, 0.52] },
         fire: { color: 0xff8c28, color2: 0xffe498 },
         smoke: 0x2c2628,
@@ -890,27 +938,59 @@ ENVS.palace = {
     fog: { ...ENVS.camp.fog, color: 0x494355, density: 0.019, scatter: 0.13 },
     look: { ...ENVS.camp.look, exposure: 1.11, bloom: 0.34, vignette: 0.38, dofFocus: 15, dofAmount: 0.45 },
 };
-ENVS.showcase = {
-    ...ENVS.ashes,
-    sunDir: V3(-0.56, 0.2, -0.8),
-    look: { ...ENVS.ashes.look, exposure: 1.05, dofFocus: 13, dofRange: 22, dofAmount: 1.0, shafts: 0.6, vignette: 0.55 },
-    fog: { ...ENVS.ashes.fog, density: 0.008 },
+ENVS.ashes = {
+    ...ENVS.showcase,
+    sunDir: V3(-0.54, 0.36, -0.84),
+    skySunDir: V3(-0.36, 0.14, -0.93),
+    sunColor: 0xffc686, sunIntensity: 4.35,
+    fillColor: 0xb2c6e9, fillIntensity: 1.38,
+    hemiSky: 0x91a6c6, hemiGround: 0x604640, hemiIntensity: 1.15, envIntensity: 0.66, heroLight: 0.68, fighterLight: 0.9,
+    sky: { ...ENVS.showcase.sky, cloudCover: 0.64, cloudDark: 0x39394e, horizon: 0xeb8951, sunDisc: 6, sunStrength: 1.25 },
+    fog: { ...ENVS.showcase.fog, color: 0x75656b, density: 0.013, scatter: 0.27 },
+    look: { ...ENVS.showcase.look, exposure: 1.08, bloom: 0.36, dofFocus: 15, dofRange: 48, dofAmount: 0.53, shafts: 0.26, vignette: 0.4 },
+    ground: { ...ENVS.showcase.ground, laneInner: 2.3, laneOuter: 5.2, laneWobble: 1.8, tint: [1.12, 1.14, 1.22], laneTint: [0.84, 0.82, 0.83], tileB: 0.32, wagonRuts: true },
+    fire: { color: 0xff7925, color2: 0xffdf86 },
+    smoke: 0x241f23, mist: 0x877971,
 };
 // The night vigil between chapters: a clear sky full of stars, a low moon behind the warrior's
 // shoulder for the rim light, and one small fire in front for everything else.
 ENVS.vigil = {
     sunDir: V3(-0.5, 0.5, -0.62),
-    skySunDir: V3(-0.36, 0.2, -0.91),
+    skySunDir: V3(-0.35, 0.27, -0.9),
     sunColor: 0x9db6ff, sunIntensity: 2.3,
     fillDir: V3(0.3, 0.35, 0.9), fillColor: 0x5a6ea8, fillIntensity: 0.75,
-    hemiSky: 0x3c4c86, hemiGround: 0x1c1814, hemiIntensity: 1.15, envIntensity: 1.0,
-    sky: { zenith: 0x040714, horizon: 0x18244a, ground: 0x07080c, sunColor: 0x8098d8, sunStrength: 0.5, sunDisc: 0, sunGlow: 0.3, horizonGlow: 0.3, moon: 0.55, moonDir: V3(-0.36, 0.2, -0.91), stars: 1.7, cloudCover: 0.2, cloudLit: 0x34426c, cloudDark: 0x080b16, cloudScale: 1.0 },
+    hemiSky: 0x3c4c86, hemiGround: 0x1c1814, hemiIntensity: 1.15, envIntensity: 1.0, fighterLight: 0.7,
+    sky: { zenith: 0x040714, horizon: 0x18244a, ground: 0x07080c, sunColor: 0x8098d8, sunStrength: 0.5, sunDisc: 0, sunGlow: 0.3, horizonGlow: 0.3, moon: 0.55, moonDir: V3(-0.35, 0.27, -0.9), stars: 1.7, cloudCover: 0.2, cloudLit: 0x34426c, cloudDark: 0x080b16, cloudScale: 1.0 },
     fog: { color: 0x121a30, density: 0.011, falloff: 0.1, scatter: 0.3, sunColor: 0x44547e, floor: 0.2 },
     look: { exposure: 1.2, bloom: 0.45, bloomThreshold: 1.15, shafts: 0, shaftColor: 0x8fb0ff, dofFocus: 10, dofRange: 40, dofAmount: 0.12, contrast: 1.07, saturation: 1.0, vignette: 0.62, grain: 0.022, shadowTint: [0.9, 0.96, 1.14], highlightTint: [1.07, 1.0, 0.92] },
     ground: { surround: 'gravelly_sand', lane: 'rocky_trail_02', tileA: 1 / 4.5, tileB: 1 / 4.2, tint: [0.95, 1.1, 1.5], macro: [0.74, 0.7, 0.68], macroAmt: 0.5, cliff: 'rock_boulder_dry', cliffTint: [0.55, 0.56, 0.62] },
     fire: { color: 0xff8a28, color2: 0xffe296 },
     smoke: 0x242228,
 };
+// The last quiet morning in Ziklag, for the opening: the sun just over the hills behind the tents.
+ENVS.homestead = {
+    sunDir: V3(-0.5, 0.36, -0.78),
+    skySunDir: V3(-0.27, 0.135, -0.95),
+    sunColor: 0xffcf96, sunIntensity: 4.5,
+    fillDir: V3(0.4, 0.45, 0.8), fillColor: 0xffe9d2, fillIntensity: 2.1,
+    hemiSky: 0xbcd0ec, hemiGround: 0x94784e, hemiIntensity: 1.4, envIntensity: 0.95,
+    sky: { zenith: 0x2f6cc0, horizon: 0xffcf98, ground: 0x8a7854, sunColor: 0xffd59c, sunStrength: 1.6, sunDisc: 11, sunGlow: 0.8, horizonGlow: 0.6, cloudCover: 0.46, cloudLit: 0xfff2de, cloudDark: 0x9a92ac, cloudScale: 1.1 },
+    fog: { color: 0xd9c6a6, density: 0.0036, falloff: 0.1, scatter: 0.45, sunColor: 0xffdca6, floor: 0.16 },
+    look: { exposure: 1.02, bloom: 0.36, bloomThreshold: 1.2, shafts: 0.42, shaftColor: 0xffdca6, dofFocus: 14, dofRange: 60, dofAmount: 0.6, contrast: 1.1, saturation: 1.14, vignette: 0.36, grain: 0.012, shadowTint: [0.96, 0.98, 1.05], highlightTint: [1.05, 1.01, 0.95] },
+    ground: { surround: 'sandy_gravel_02', lane: 'gravelly_sand', tileA: 1 / 5.0, tileB: 1 / 4.5, tint: [1.3, 1.62, 1.8], macro: [0.86, 0.78, 0.6], macroAmt: 0.5, cliff: 'rock_boulder_dry', cliffTint: [1.0, 0.82, 0.66] },
+    fire: { color: 0xff8424, color2: 0xffe08c },
+    smoke: 0xa89c90,
+};
+// The same ground three days later, under the light of the first chapter that follows it.
+ENVS.homeburnt = {
+    ...ENVS.ashes,
+    sunDir: ENVS.homestead.sunDir, skySunDir: V3(-0.27, 0.11, -0.95),
+    fog: { ...ENVS.ashes.fog, density: 0.0125 },
+    look: { ...ENVS.ashes.look, dofFocus: 12 },
+};
+
+/** What the places built in their own modules (village.js, vigilCamp.js) borrow from here. */
+const BUILDING_KIT = { prep, trs, fbm, ridged, smooth, lerp, V3, mulberry32, mergeGeometries, PARTICLE_VERT, PARTICLE_FRAG };
 
 // ---------------------------------------------------------------------------
 // World
@@ -1084,6 +1164,7 @@ export class StageWorld3D {
             if (material.transparent || material.alphaTest > 0 || /leaf|twig/i.test(material.name)) {
                 material.transparent = false;
                 material.alphaTest = 0.45;
+                material.alphaToCoverage = true;
                 material.depthWrite = true;
                 material.side = THREE.DoubleSide;
             } else if (!foliage) {
@@ -1216,6 +1297,7 @@ export class StageWorld3D {
             uArmC: { value: C.arm || A.arm || null },
             uCliff: { value: new THREE.Vector4(cliffTint.r, cliffTint.g, cliffTint.b, g.cliffTile ?? 1 / 6) },
         };
+        if (g.wagonRuts) m.defines.WAGON_RUTS = 1;
         m.onBeforeCompile = (shader) => patchTerrainShader(shader, uniforms);
         m.customProgramCacheKey = () => 'terrain';
         this.disposables.push(m);
@@ -1370,6 +1452,7 @@ export class StageWorld3D {
                 fog: false,
                 toneMapped: false,
             });
+            if (define === 'SMOKE' && this.envName === 'ashes') material.defines.ASH_PLUME = 1;
             const mesh = new THREE.Mesh(geo, material);
             mesh.frustumCulled = false;
             mesh.renderOrder = define === 'SMOKE' || define === 'MIST' ? 5 : 6;
@@ -1380,7 +1463,7 @@ export class StageWorld3D {
         make(this.smokes, 'SMOKE', THREE.NormalBlending, {
             uColor: { value: new THREE.Color(env.smoke).multiplyScalar(this.smokeLight ?? 1) },
             uColor2: { value: new THREE.Color(env.fire.color).multiplyScalar(0.35) },
-            uGain: { value: 0.5 },
+            uGain: { value: this.envName === 'ashes' ? 0.78 : 0.5 },
         });
         make(this.flames, 'FLAME', THREE.AdditiveBlending, {
             uColor: { value: new THREE.Color(env.fire.color) },
@@ -1574,6 +1657,7 @@ export class StageWorld3D {
         this.hemiLight.color.setHex(env.hemiSky);
         this.hemiLight.groundColor.setHex(env.hemiGround);
         this.hemiLight.intensity = env.hemiIntensity;
+        FIGHTER_LIGHT.value = env.fighterLight ?? 0;
 
         this.scene.fog = new THREE.FogExp2(env.fog.color, env.fog.density);
         ATMOSPHERE.uFogSunDir.value.copy(skySun);
@@ -1670,19 +1754,37 @@ export class StageWorld3D {
     /**
      * The night camp where the warrior keeps vigil between chapters. `variant` only moves the
      * loose scenery about, so no two nights look quite the same.
-     * @returns {{kneel: THREE.Vector3, fire: THREE.Vector3}} where the warrior kneels and where the fire burns
+     * @returns {{kneel: THREE.Vector3, fire: THREE.Vector3, camp: VigilCamp}} where the warrior kneels, where the
+     *   fire burns, and the camp itself, which has to be updated every frame
      */
     buildVigil(variant = 0) {
         this.stageDef = null;
         this.beginBuild('vigil', `night${variant}`);
-        this.x0 = -70;
-        this.x1 = 70;
+        this.x0 = -112;
+        this.x1 = 96;
         this.minX = -8;
         this.maxX = 8;
         this.lastCamX = 0;
         const anchors = this.build_vigil();
         this.finishBuild();
         return anchors;
+    }
+
+    /** Ziklag, for the opening: whole on its last morning, or `burnt` three days later (see village.js). */
+    buildVillage(burnt = false) {
+        this.stageDef = null;
+        this.beginBuild(burnt ? 'homeburnt' : 'homestead');
+        // One seed for both days: they are the same hills.
+        this.seed = hashStr('ziklag') & 0xffff;
+        this.rng = mulberry32(hashStr('ziklag:home'));
+        this.x0 = -100;
+        this.x1 = 100;
+        this.minX = -9;
+        this.maxX = 9;
+        this.lastCamX = 0;
+        const village = new Village(this, BUILDING_KIT, burnt);
+        this.finishBuild();
+        return village;
     }
 
     // -----------------------------------------------------------------------
@@ -2034,7 +2136,7 @@ export class StageWorld3D {
 
     makeBannerMaterial(field, device) {
         const tex = makeBannerTexture(field, device);
-        const m = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.92, metalness: 0 });
+        const m = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.5, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.92, metalness: 0 });
         const uWind = { value: new THREE.Vector3(0.11, 1, 2.2) };
         m.onBeforeCompile = (shader) => {
             applyAtmosphereUniforms(shader);
@@ -2285,7 +2387,7 @@ export class StageWorld3D {
             c.dispose();
         }
         const material = new THREE.MeshStandardMaterial({
-            map: this.leafTex, color, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.9, metalness: 0, envMapIntensity: 0.25,
+            map: this.leafTex, color, alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.9, metalness: 0, envMapIntensity: 0.25,
         });
         if (!flat) this.makeWindy(material, 0.5, 0.012, 0.9);
         this.disposables.push(geo, material);
@@ -2385,9 +2487,14 @@ export class StageWorld3D {
             h += smooth(8, 14, z) * 0.4;
             return h;
         };
-        this.buildTerrain(this.x0, this.x1, (x, y, z) => 0.75 + 0.35 * fbm(x * 0.09, z * 0.09, seed + 3, 2));
-        this.stdMaterials('large_sandstone_blocks', [2.7, 2.35, 1.95]);
-        const soot = this.sootTint(0.7);
+        this.buildTerrain(this.x0, this.x1, (x, y, z) => {
+            const ash = fbm(x * 0.45, z * 0.89, seed + 3, 3);
+            const verge = smooth(2.5, 5.1, Math.abs(z));
+            return (0.63 + 0.77 * ash) * (1 - 0.41 * verge);
+        });
+        this.stdMaterials('large_sandstone_blocks', [2.3, 1.91, 1.56]);
+        const burned = this.sootTint(0.9);
+        const soot = (x, y, z) => burned(x, y, z) * (0.38 + 0.62 * smooth(-0.2, 1.6, y));
         const rng = this.rng;
         const ash = 0x8a8078;
 
@@ -2408,7 +2515,7 @@ export class StageWorld3D {
                 for (let b = 0; b < beams; b++) {
                     this.block('char', x + 1 + rng() * (len - 2), z - 1.3 - rng() * 1.5, 0.2, 0.2, 3 + rng() * 2.4, rng() * 0.8 - 0.4, { pitch: 0.35 + rng() * 0.5, lift: 0.8 + rng() * 0.7, tile: 1.4 });
                 }
-                if (rng() < 0.6) this.addFire(x + 1 + rng() * (len - 2), this.heightFn(x, z - 1.4) + 0.1, z - 1.6 - rng(), 0.8 + rng() * 0.6, { light: 42 });
+                if (rng() < 0.6) this.addFire(x + 1 + rng() * (len - 2), this.heightFn(x, z - 1.4) + 0.1, z - 1.6 - rng(), 0.8 + rng() * 0.6, { light: 0 });
                 else this.addSmokeColumn(x + len / 2, 0.3, z - 2, 1.4 + rng(), 4);
             } else if (kind < 0.72) {
                 const n = 3 + Math.floor(rng() * 2);
@@ -2424,7 +2531,7 @@ export class StageWorld3D {
                 for (let i = 0; i < 5; i++) {
                     this.block('stone', x + rng() * len, z - 0.8 - rng() * 2, 0.6 + rng() * 0.6, 0.4 + rng() * 0.2, 0.5 + rng() * 0.4, rng() * 3, { tint: soot, roll: (rng() - 0.5) * 0.5, pitch: (rng() - 0.5) * 0.4 });
                 }
-                if (rng() < 0.5) this.addFire(x + len * rng(), 0.1, z - 1.5, 0.7 + rng() * 0.4, { light: 36 });
+                if (rng() < 0.5) this.addFire(x + len * rng(), 0.1, z - 1.5, 0.7 + rng() * 0.4, { light: 0 });
             }
             this.rubble(x + len / 2, z + 1.1, 6, len * 0.5, ash);
             for (let i = 0; i < 3; i++) {
@@ -2480,6 +2587,242 @@ export class StageWorld3D {
             const px = lerp(this.minX - 10, this.maxX + 10, rng());
             this.addSmokeColumn(px, 0.1, lerp(-4.8, -12, rng()), 0.7 + rng() * 0.6, 2, 0.8);
         }
+        this.ashesStreet();
+    }
+
+    /** The street runs from the market, past the well, to the burnt town gate. */
+    ashesStreet() {
+        const rng = this.rng;
+        this.mat('basalt', () => this.pbr('medieval_blocks_02', { color: [1.35, 1.21, 1.12], normalScale: 0.85 }));
+        this.mat('burntBark', () => this.pbr('bark_brown_02', { color: [0.68, 0.55, 0.48], normalScale: 1.4 }));
+        this.mat('canvas', () => this.flat(0xffffff, { side: THREE.DoubleSide, roughness: 1 }));
+
+        for (const [x, z, height] of [[-2.1, -6.1, 5.3], [14, -7, 4.6], [36, -6, 5.8], [62, -7, 4.9], [90, -6.5, 6.3], [114, -6.8, 5]]) {
+            this.burntTree(x, z, height);
+        }
+        this.marketStall(5.8, -5.15, 5.7, 0x953e29);
+        this.marketStall(19, -5.6, 4.5, 0x386477);
+        this.marketStall(44.3, -5.15, 3.1, 0x966937, 1.05);
+        this.marketStall(84, -5.3, 5, 0x7c3030, 0.67);
+        this.wreckedCart(28.2, -5.9);
+        this.wreckedCart(67.6, -5.8);
+        this.addModel('wooden_crate_02', 71.7, 0, -5.3, 0.3, 1.45);
+        this.addModel('wine_barrel_01', 72.9, 0, -5.4, 1.3, 1.15);
+        this.addModel('wicker_basket_01', 72.3, 0, -4.5, 0.4, 1.8);
+        this.ashesWell(55.7, -5.35);
+        this.ashesGate(this.stageDef.waves.at(-1).lockX, -6.2);
+
+        // Keep the high debris behind the wagons. Only low fragments line the camera side.
+        for (let x = this.minX - 12; x < this.maxX + 12; x += 1.1 + rng() * 2.2) {
+            const z = rng() < 0.52 ? -4.5 : 4.4;
+            const courses = Math.floor(rng() * 5);
+            for (let i = 0; i < courses; i++) {
+                this.block('basalt', x + i * 0.57, z + 0.25 * rng(), 0.55, 0.12 + 0.06 * rng(), 0.41,
+                    (rng() - 0.5) * 0.25, { lift: -0.07, tile: 2.3, roll: (rng() - 0.5) * 0.14 });
+            }
+            for (let i = 0; i < 16; i++) {
+                const px = x + (rng() - 0.5) * 2.7;
+                const pz = z + (rng() - 0.5) * 1.85;
+                const r = 0.035 + rng() ** 3 * 0.22;
+                const shard = new THREE.IcosahedronGeometry(r);
+                const matrix = trs(px, 0.01, pz, rng() * Math.PI, 1.35, 0.46, 0.85, rng() * 0.45);
+                this.addStatic(i % 4 ? 'basalt' : 'stone', prep(shard, matrix, 2.3), px);
+            }
+            if (rng() < 0.7) this.block('char', x, z, 0.6 + rng() * 1.5, 0.09, 0.16, rng() * 0.9 - 0.45, { tile: 1.5 });
+        }
+        for (const [x, z, scale] of [
+            [-6, -5.4, 0.65], [0.6, -6.3, 1.2], [8.9, -5.4, 0.75], [16.8, -5.2, 0.55],
+            [27.5, -5.5, 1.35], [38, -5, 0.75], [49.1, -6.3, 1.6], [58.8, -5.8, 0.7],
+            [66.3, -5.5, 1.1], [78, -5.6, 1.25], [86.4, -5, 0.7], [95, -5.5, 1.25],
+            [100.7, -4.9, 1.35], [107.3, -5, 1.5], [115, -5.5, 0.8],
+        ]) {
+            this.burningTimber(x, z, scale);
+        }
+        // Fallen roof frames slope from the surviving walls into the fires.
+        for (const [x, z, side] of [[0.6, -6.3, 1], [38, -5, 1], [49.1, -6.3, -1], [78, -5.6, 1], [95, -5.5, 1]]) {
+            for (let i = 0; i < 3; i++) {
+                const rise = 1.6 + rng() * 1.6;
+                this.block('char', x + side * 1.29, z - 0.55 - i * 0.49, Math.hypot(2.8, rise), 0.20, 0.22, 0,
+                    { roll: side * Math.atan2(rise, 2.8), lift: rise * 0.5, tile: 1.6 });
+            }
+            this.block('char', x + side * 2.6, z - 1, 0.24, 3.4, 0.23, 0, { lift: 0.25 });
+            this.addSmokeColumn(x + side * 0.5, 0.1, z - 1, 1.05, 9, 1.6);
+        }
+        for (let x = this.minX - 12; x < this.maxX + 12; x += 3 + rng() * 5) {
+            this.mists.push(x, 0, -6 - rng() * 9, rng(), 1.5 + rng() * 2.5, 0.06, 2.1);
+        }
+    }
+
+    marketStall(x, z, width, dye, collapse = 0) {
+        const rng = this.rng;
+        const height = 2.25 + rng() * 0.42;
+        const depth = 1.65;
+        for (const side of [-1, 1]) {
+            const px = x + side * (width / 2 - 0.1);
+            const drop = side > 0 ? collapse : 0;
+            for (const back of [0, 1]) {
+                const h = height + back * 0.85 - drop;
+                this.block('wood', px, z - back * depth, 0.13, h + 0.3, 0.13, 0, { lift: h * 0.08, tile: 1.6 });
+            }
+            this.block('char', px, z - depth / 2, 0.12, 0.12, depth + 0.28, 0, { pitch: 0.47, lift: height + 0.39 - drop });
+        }
+        this.block('wood', x, z, Math.hypot(width, collapse) + 0.36, 0.12, 0.14, 0,
+            { lift: height - 0.06 - collapse / 2, roll: -Math.atan2(collapse, width) });
+        // Striped linen sags between poles. The front edge hangs in uneven, charred strips.
+        const cloth = new THREE.PlaneGeometry(1, 1, 72, 14);
+        const p = cloth.attributes.position;
+        const uv = cloth.attributes.uv;
+        const stripe = new THREE.Color(dye);
+        const linen = new THREE.Color(0xceb68c);
+        const tears = Array.from({ length: 73 }, () => rng() ** 4 * 0.34);
+        for (let i = 0; i < p.count; i++) {
+            const u = uv.getX(i);
+            const v = uv.getY(i);
+            const t = Math.max(0, (v * 14 - 3) / 11);
+            const fold = Math.sin(u * 47) * 0.055 + Math.cos(u * 26) * 0.03;
+            const drop = Math.max(0, 1 - v * 14 / 3) * (0.5 - tears[Math.round(u * 72)]);
+            const sag = 0.17 * Math.sin(Math.PI * u) + 0.15 * Math.sin(Math.PI * t);
+            p.setXYZ(i, (u - 0.5) * width, t * 0.85 + fold - sag - drop - collapse * u, 0.1 - t * (depth + 0.1) + fold - 0.18 * drop);
+        }
+        cloth.computeVertexNormals();
+        const fabric = prep(cloth, trs(x, height + 0.08, z));
+        const color = fabric.attributes.color;
+        const coords = fabric.attributes.uv;
+        for (let i = 0; i < color.count; i++) {
+            const u = coords.getX(i);
+            const v = coords.getY(i);
+            const c = Math.round(u * 72) % 12 < 3 ? linen : stripe;
+            const fade = (0.3 + 0.7 * smooth(0, 0.27, v)) * (0.64 + 0.36 * Math.sin(u * Math.PI));
+            color.setXYZ(i, c.r * fade, c.g * fade, c.b * fade);
+        }
+        this.addStatic('canvas', fabric, x);
+        this.block('wood', x, z - 0.4, width * 0.74, 0.11, 0.83, 0, { lift: 0.82 });
+        for (const side of [-1, 1]) {
+            this.block('char', x + side * width * 0.29, z - 0.4, 0.15, 0.95, 0.65);
+            if (!collapse || side < 0) this.addModel('ceramic_vase_03', x + side * width * 0.22, 0.92, z - 0.4, rng() * 6, 1.2 + rng(), { color: 0xb16c4e });
+        }
+        this.addModel('wicker_basket_01', x - 0.24, 0.92, z - 0.35, 0.3, 1.4);
+        this.addModel('wooden_crate_02', x - width * 0.36, 0, z + 0.54, -0.18, 1.18);
+        this.addModel('wine_barrel_01', x + width * 0.38, 0, z + 0.34, 0.3, 0.96);
+    }
+
+    ashesWell(x, z) {
+        for (let course = 0; course < 3; course++) {
+            for (let i = 0; i < 14; i++) {
+                const a = (i + 0.5 * (course % 2)) * Math.PI / 7;
+                this.block(course === 2 ? 'stone' : 'basalt', x + Math.sin(a), z + Math.cos(a),
+                    0.46, 0.32, course === 2 ? 0.44 : 0.33, a, { lift: 0.31 * course });
+            }
+        }
+        for (const side of [-1, 1]) this.block('wood', x + side * 1.12, z, 0.18, 3.15, 0.2, 0, { lift: 0.18 });
+        this.block('wood', x, z, 2.92, 0.23, 0.26, 0, { lift: 2.82 });
+        this.block('char', x, z, 2.75, 0.15, 0.14, 0, { lift: 1.95 });
+        for (let i = -4; i <= 4; i++) {
+            const loop = new THREE.TorusGeometry(0.12, 0.024, 5, 14);
+            this.addStatic('wood', prep(loop, trs(x + i * 0.05, 2.01, z, Math.PI / 2), 0.8), x);
+        }
+        this.limb('wood', [V3(x, 2, z + 0.12), V3(x, 1, z + 0.12), V3(x, 0, z + 0.12)], 0.025, 0.025);
+        this.addModel('ceramic_vase_03', x + 1.65, 0, z + 0.33, 0.8, 2.1, { color: 0xb6734c });
+    }
+
+    wreckedCart(x, z) {
+        // One axle remains. The bed rests on its broken end and the loose wheel leans against it.
+        for (let i = -2; i <= 2; i++) {
+            this.block('wood', x, z + i * 0.32, 3.4, 0.12, 0.3, 0, { roll: 0.24, lift: 0.45, tile: 1.7 });
+        }
+        for (const side of [-1, 1]) {
+            this.block('char', x, z + side * 0.75, 3.5, 0.33, 0.1, 0, { roll: 0.24, lift: 0.58 });
+            this.block('wood', x + 2.5, z + side * 0.54, 2.2, 0.1, 0.1, 0, { roll: -0.33, lift: 0.42 });
+        }
+        this.block('iron', x + 0.91, z, 0.13, 0.13, 2.1, 0, { lift: 0.62 });
+        for (const [dx, dz, tilt] of [[0.91, -0.92, 0], [0.91, 0.92, 0], [-1.2, 1.12, 0.79]]) {
+            const at = trs(x + dx, 0.65 * Math.cos(tilt), z + dz, 0, 1, 1, 1, -tilt);
+            const rim = new THREE.TorusGeometry(0.59, 0.073, 7, 28);
+            this.addStatic('wood', prep(rim, at, 1.8), x);
+            const tyre = new THREE.CylinderGeometry(0.66, 0.66, 0.095, 28, 1, true).rotateX(Math.PI / 2);
+            this.addStatic('iron', prep(tyre, at), x);
+            for (let i = 0; i < 5; i++) {
+                const spoke = new THREE.BoxGeometry(0.063, 1.16, 0.075).rotateZ(i * Math.PI / 5);
+                this.addStatic('wood', prep(spoke, at, 1.4), x);
+            }
+            const hub = new THREE.CylinderGeometry(0.12, 0.14, 0.28, 10).rotateX(Math.PI / 2);
+            this.addStatic('iron', prep(hub, at), x);
+        }
+    }
+
+    ashesGate(x, z) {
+        const soot = this.sootTint(0.85);
+        const flags = this.makeBannerMaterial('#751c12', '#d49043');
+        for (const side of [-1, 1]) {
+            const px = x + side * 4.4;
+            this.tower('basalt', px, z - 1.3, 3.3, side > 0 ? 6.9 : 5.7, { tint: soot });
+            this.banner(px - 0.42, z + 0.64, 4.75, flags);
+            this.block('stone', x + side * 2.69, z, 0.65, 4.52, 1.45, 0, { lift: 0.34, tint: soot });
+            this.block('stone', x + side * 2.69, z, 0.91, 0.31, 1.67, 0, { lift: 4.2 });
+        }
+        for (let i = 0; i < 15; i++) {
+            const a = (i + 0.5) * Math.PI / 15;
+            this.block('stone', x + Math.cos(a) * 2.65, z, 0.58, 0.68, 1.45, 0,
+                { lift: 4.04 + Math.sin(a) * 2.65, roll: a - Math.PI / 2, tint: soot });
+        }
+        for (let i = 0; i < 13; i++) {
+            const h = 3.9 + this.rng() * 0.95 - Math.sin(i / 12 * Math.PI) * 2.7;
+            this.block('char', x + (i - 6) * 0.36, z - 0.35, 0.35, h, 0.18, 0, { lift: h * 0.08, tile: 1.8 });
+        }
+        this.block('iron', x, z - 0.22, 4.8, 0.16, 0.11, 0, { lift: 0.66 });
+        this.burningTimber(x, z - 1.3, 1.9);
+    }
+
+    burningTimber(x, z, scale) {
+        const y = this.heightFn(x, z);
+        const rng = this.rng;
+        for (let i = 0; i < 6; i++) {
+            this.block('char', x + (rng() - 0.5) * scale, z + rng() * 0.42, (1.2 + rng()) * scale, 0.16, 0.17, rng() - 0.5,
+                { roll: (rng() - 0.5) * 0.54, tile: 1.4, lift: i * 0.065 });
+        }
+        for (let i = 0; i < 24; i++) {
+            const coal = new THREE.IcosahedronGeometry(0.025 + rng() * 0.065);
+            const at = trs(x + (rng() - 0.5) * scale * 2.1, y + 0.03, z + rng() * 0.88, rng() * Math.PI, 1.3, 0.47, 1);
+            this.addStatic('ember', prep(coal, at, 0, () => 0.2 + rng() * 0.8), x);
+        }
+        // The existing particle system carries smoke, sparks and the surrounding glow.
+        this.addFire(x, y + 0.2, z, scale * 0.78, { light: 30 * scale, drift: 1.1 });
+        this.addSmokeColumn(x, y + 0.35, z, 1.5 * scale, 8, 1.3);
+        const tongues = scale < 0.8 ? [0, 0.42] : [-0.49, -0.18, 0.1, 0.49];
+        for (const side of tongues) {
+            const flame = makeFlame({
+                width: (0.78 + rng() * 0.56) * scale, height: (1.2 + rng() * 1.55) * scale,
+                intensity: 2.1, speed: 0.8 + rng() * 0.6, axis: V3(0.08 + rng() * 0.27, 1, 0),
+            });
+            flame.material.uniforms.uSeed.value = rng() * 40;
+            flame.position.set(x + side * scale, y + 0.08, z + 0.43);
+            flame.frustumCulled = true;
+            this.group.add(flame);
+            this.disposables.push(flame.material);
+        }
+    }
+
+    burntTree(x, z, height) {
+        const rng = this.rng;
+        const base = this.heightFn(x, z);
+        const lean = (rng() - 0.5) * 1.25;
+        const point = (dx, h, dz) => V3(x + lean * h + dx, base + height * h, z + dz);
+        const stem = [point(0, -0.04, 0), point(0.12, 0.22, 0), point(-0.1, 0.56, 0), point(0.28, 0.78, 0.16), point(0.1, 1, 0.08)];
+        this.limb('burntBark', stem, 0.39, 0.045, { radial: 10 });
+        for (let i = 0; i < 7; i++) {
+            const start = stem[1 + i % 3];
+            const side = i % 2 ? -1 : 1;
+            const length = (1.1 + rng() * 1.55) * side;
+            const elbow = start.clone().add(V3(length * 0.42, 0.45 + rng(), rng() - 0.5));
+            const fork = elbow.clone().add(V3(length * 0.4, rng() * 0.55, rng() - 0.5));
+            const tip = fork.clone().add(V3(length * 0.22, 0.25 + rng(), 0.14));
+            this.limb('burntBark', [start, elbow, fork, tip], 0.13, 0.018);
+            for (const joint of [elbow, fork]) {
+                const bend = joint.clone().add(V3(0.18 * side, 0.45, -0.24));
+                this.limb('burntBark', [joint, bend, bend.clone().add(V3(-0.35 + rng(), 0.46 + rng() * 0.47, -0.2))], 0.047, 0.007);
+            }
+        }
+        this.rubble(x, z, 6, 1.25, 0x766455, 0.87);
     }
 
     // -----------------------------------------------------------------------
@@ -2920,10 +3263,11 @@ export class StageWorld3D {
             const pz = rng() < 0.3 ? lerp(4.6, 8.4, rng()) : lerp(-4.4, -12, rng());
             return fbm(px * 0.2, pz * 0.2, seed + 51, 2) > 0.42 ? [px, pz] : null;
         }, { height: 0.34, colorA: 0x1a2c16, colorB: 0x304a24, amp: 0.08, blades: 6 });
-        // Mossed rocks and boulders.
+        // Mossed rocks and boulders. There is so much growing in this wood that everything behind the road is drawn with the
+        // lighter models: in its gloom they cannot be told from the full ones, which are twenty times the work.
         this.scatter(34, this.minX - 40, this.maxX + 44, -4.8, -13, (px, pz, y) => {
             const s = 0.28 + rng() * 0.3;
-            this.addModel('rock_moss_set_01', px, y + 0.1 * s, pz, rng() * 6.283, s, { color: 0x8a9a7e });
+            this.addModel('rock_moss_set_01', px, y + 0.1 * s, pz, rng() * 6.283, s, { color: 0x8a9a7e, detail: false });
         });
         this.scatter(46, this.minX - 40, this.maxX + 44, -4.8, -11, (px, pz, y) => {
             const s = 0.45 + rng() * 0.9;
@@ -2932,20 +3276,20 @@ export class StageWorld3D {
         // Fallen trunks, dropped boughs and stumps.
         this.scatter(16, this.minX - 30, this.maxX + 34, -5.0, -10, (px, pz, y) => {
             if (inGlade(px, 7)) return;
-            this.addModel('dead_tree_trunk_02', px, y - 0.14, pz, rng() * 6.283, 1.1 + rng() * 0.7, { color: 0x6c6c5a });
+            this.addModel('dead_tree_trunk_02', px, y - 0.14, pz, rng() * 6.283, 1.1 + rng() * 0.7, { color: 0x6c6c5a, detail: false });
         });
         this.scatter(26, this.minX - 30, this.maxX + 34, -4.6, -9, (px, pz, y) => {
-            this.addModel('dead_tree_trunk', px, y + 0.02, pz, rng() * 6.283, 0.8 + rng() * 0.8, { color: 0x6a6656, shadow: false });
+            this.addModel('dead_tree_trunk', px, y + 0.02, pz, rng() * 6.283, 0.8 + rng() * 0.8, { color: 0x6a6656, shadow: false, detail: false });
         });
         this.scatter(14, this.minX - 30, this.maxX + 34, -5.0, -10, (px, pz, y) => {
-            this.addModel('tree_stump_01', px, y - 0.08, pz, rng() * 6.283, 0.9 + rng() * 0.7, { color: 0x70705e });
+            this.addModel('tree_stump_01', px, y - 0.08, pz, rng() * 6.283, 0.9 + rng() * 0.7, { color: 0x70705e, detail: false });
         });
         // Bramble tangles (the thorns the wood is named for) and dark shrubs.
         this.scatter(44, this.minX - 36, this.maxX + 40, -4.7, -12, (px, pz, y) => {
-            this.addModel('wild_rooibos_bush', px, y - 0.04, pz, rng() * 6.283, 1.1 + rng() * 1.1, { color: 0x5a6040 });
+            this.addModel('wild_rooibos_bush', px, y - 0.04, pz, rng() * 6.283, 1.1 + rng() * 1.1, { color: 0x5a6040, detail: false });
         });
         this.scatter(30, this.minX - 36, this.maxX + 40, -5.4, -16, (px, pz, y) => {
-            this.addModel('shrub_02', px, y - 0.05, pz, rng() * 6.283, 0.5 + rng() * 0.7, { color: 0x6e8c5c });
+            this.addModel('shrub_02', px, y - 0.05, pz, rng() * 6.283, 0.5 + rng() * 0.7, { color: 0x6e8c5c, detail: false });
         });
         // Foreground litter, soft in the lens.
         this.scatter(40, this.minX - 20, this.maxX + 24, 4.9, 8.6, (px, pz, y) => {
@@ -4276,12 +4620,10 @@ export class StageWorld3D {
         const rng = this.rng;
         const kneel = V3(-1.25, 0, 0.25);
         const fire = V3(0.45, 0, -0.35);
-        // Level ground at the camp, low dunes around it and a far ridge kept under the moon.
+        // Level ground at the camp and low swells out to the painted hills (see vigilCamp.js).
         this.heightFn = (x, z) => {
-            const out = smooth(6.5, 17, Math.hypot(x, z * 1.1));
-            let h = (fbm(x * 0.06, z * 0.06, seed, 3) - 0.5) * 1.7 * out;
-            h += smooth(-40, -125, z) * (2 + ridged(x * 0.012, z * 0.016, seed + 5, 4) * 9);
-            return h;
+            const out = smooth(6.5, 20, Math.hypot(x, z * 1.1));
+            return (fbm(x * 0.06, z * 0.06, seed, 3) - 0.56) * 1.5 * out;
         };
         this.terrainMaterial.dispose();
         this.terrainMaterial = this.makeTerrainMaterial({ ...this.env.ground, laneInner: 4.5, laneOuter: 9, laneZ: 0, laneWobble: 3 });
@@ -4289,32 +4631,20 @@ export class StageWorld3D {
         this.stdMaterials('large_sandstone_blocks', 0xa89c8c, { woodColor: 0x7a6a5a });
         this.shadowCenterZ = -1;
 
-        const cloth = makeClothTexture('#8a8272', '#5c3a2a', 31);
-        this.disposables.push(cloth);
-        this.mat('cloth0', () => this.flat(0xffffff, { map: cloth, roughness: 0.95, side: THREE.DoubleSide }));
+        // The fire the warrior kneels before and the tents of the camp, then a log to sit on and the night's supplies.
+        const camp = new VigilCamp(this, BUILDING_KIT, fire);
+        this.addModel('dead_tree_trunk', fire.x + 1.85, this.heightFn(fire.x + 1.85, -1.75) + 0.02, -1.75, 0.5, 1.15, { color: 0x8a7a6a, detail: true });
+        this.addModel('wooden_crate_02', 3.5, this.heightFn(3.5, -6.6), -6.6, 0.7, 1.2);
 
-        // The fire the warrior kneels before, a log to sit on and the night's supplies.
-        this.bonfire(fire.x, fire.z, 0.95, 46);
-        this.addModel('dead_tree_trunk', fire.x + 1.75, this.heightFn(fire.x + 1.75, -1.5) + 0.02, -1.5, 0.55, 0.85, { color: 0x6a5e52 });
-        this.tent(-4.7, -5.6, 2.1, 2.5, 'cloth0', 0.4);
-        this.tent(4.9, -7.8, 1.8, 2.2, 'cloth0', -0.5);
-        this.addModel('ceramic_vase_03', -2.7, this.heightFn(-2.7, -4.1), -4.1, 0.4, 1.7);
-        this.addModel('wicker_basket_01', -2.0, this.heightFn(-2.0, -4.5), -4.5, 1.9, 2.0);
-        this.addModel('wooden_crate_02', 3.3, this.heightFn(3.3, -5.9), -5.9, 0.7, 1.2);
-
-        // Thorn trees and scrub against the sky, rocks on the plain.
-        for (const [px, pz, s, tall] of [[-9.5, -10.5, 2.5, true], [8.5, -13, 3.1, false], [-15, -19, 3.4, true], [15.5, -22, 2.8, true]]) {
+        // Thorn trees and scrub out in the dark.
+        for (const [px, pz, s, tall] of [[10.5, -17, 3.1, false], [-25, -27, 3.4, true], [19.5, -24, 2.8, true]]) {
             this.addModel(tall ? 'quiver_tree_01' : 'quiver_tree_02', px, this.heightFn(px, pz) - 0.06, pz, rng() * 6.28, s, { color: 0x9aa890 });
         }
-        this.scatter(26, -22, 22, -5, -30, (px, pz, y) => {
-            if (Math.hypot(px + 4.7, pz + 5.6) < 3 || Math.hypot(px - 4.9, pz + 7.8) < 2.7) return;
+        this.scatter(46, -34, 34, -5, -46, (px, pz, y) => {
+            if (camp.covers(px, pz, 0.8)) return;
             const k = rng();
-            if (k < 0.5) this.addModel('wild_rooibos_bush', px, y - 0.04, pz, rng() * 6.28, 0.8 + rng() * 0.9, { color: 0x8a8c74, shadow: false });
-            else this.addModel(k < 0.8 ? 'namaqualand_boulders_01' : 'namaqualand_boulder_05', px, y - 0.05, pz, rng() * 6.28, 0.5 + rng() * 0.8, { color: 0x8a8690 });
-        });
-        this.scatter(20, -34, 34, -30, -64, (px, pz, y) => {
-            const s = 1.4 + rng() * 2.6;
-            this.addModel('namaqualand_boulder_03', px, y - 0.3 * s, pz, rng() * 6.28, s, { color: 0x7c7a88 });
+            if (k < 0.62) this.addModel('wild_rooibos_bush', px, y - 0.04, pz, rng() * 6.28, 0.8 + rng() * 0.9, { color: 0x8a8c74, shadow: false });
+            else this.addModel(k < 0.85 ? 'namaqualand_boulders_01' : 'namaqualand_boulder_05', px, y - 0.05, pz, rng() * 6.28, 0.45 + rng() * 0.6, { color: 0x8a8690 });
         });
         // A few stones at the edges of the frame, clear of the camera.
         for (const side of [-1, 1]) {
@@ -4324,12 +4654,12 @@ export class StageWorld3D {
                 this.addModel('namaqualand_rocks_01', px, this.heightFn(px, pz) - 0.03, pz, rng() * 6.28, 0.45 + rng() * 0.4, { color: 0x8a8690, shadow: false });
             }
         }
-        this.grassField(520, () => {
-            const px = lerp(-20, 20, rng());
-            const pz = lerp(-4.5, -24, rng());
-            return fbm(px * 0.15, pz * 0.15, seed + 61, 2) > 0.48 ? [px, pz] : null;
-        }, { height: 0.34, colorA: 0x4a4636, colorB: 0x7c7652, amp: 0.05, blades: 5 });
-        return { kneel, fire };
+        this.grassField(1500, () => {
+            const px = lerp(-24, 24, rng());
+            const pz = lerp(-5.5, -27, rng());
+            return fbm(px * 0.15, pz * 0.15, seed + 61, 2) > 0.5 && !camp.covers(px, pz, 0.1) ? [px, pz] : null;
+        }, { height: 0.27, colorA: 0x4a4636, colorB: 0x7c7652, amp: 0.05, blades: 7, width: 0.011 });
+        return { kneel, fire, camp };
     }
 
     // -----------------------------------------------------------------------

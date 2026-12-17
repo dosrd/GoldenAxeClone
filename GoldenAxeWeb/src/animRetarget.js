@@ -61,32 +61,36 @@ export class MixamoAnimRetargeter {
         let done = 0;
         await Promise.all(clipDefs.map(async ([name, url]) => {
             try {
-                const fbx = await withRetry(() => this.fbxLoader.loadAsync(url));
-                if (fbx.animations && fbx.animations.length > 0) {
-                    const clip = fbx.animations[0];
-                    const srcRestQuats = new Map();
-                    const srcRestPos = new Map();
-                    let srcHipsY = 100;
-
-                    fbx.traverse((obj) => {
-                        if (obj.isBone) {
-                            const norm = MixamoAnimRetargeter.normalizeBoneName(obj.name);
-                            srcRestQuats.set(norm, obj.quaternion.clone());
-                            srcRestPos.set(norm, obj.position.clone());
-                            if (norm === 'hips' && Math.abs(obj.position.y) > 0.01) {
-                                srcHipsY = Math.abs(obj.position.y);
-                            }
-                        }
-                    });
-
-                    this.sources.set(name, { name, clip, srcRestQuats, srcRestPos, srcHipsY });
-                }
+                await this.load(name, url);
             } catch (err) {
                 console.warn('Could not load FBX clip', url, err);
             }
             done++;
             if (onProgress) onProgress(done / clipDefs.length, name);
         }));
+    }
+
+    /** Read one motion-capture file and keep its clip under `name`. */
+    async load(name, url) {
+        const fbx = await withRetry(() => this.fbxLoader.loadAsync(url));
+        if (!fbx.animations || !fbx.animations.length) return;
+        const clip = fbx.animations[0];
+        const srcRestQuats = new Map();
+        const srcRestPos = new Map();
+        let srcHipsY = 100;
+
+        fbx.traverse((obj) => {
+            if (obj.isBone) {
+                const norm = MixamoAnimRetargeter.normalizeBoneName(obj.name);
+                srcRestQuats.set(norm, obj.quaternion.clone());
+                srcRestPos.set(norm, obj.position.clone());
+                if (norm === 'hips' && Math.abs(obj.position.y) > 0.01) {
+                    srcHipsY = Math.abs(obj.position.y);
+                }
+            }
+        });
+
+        this.sources.set(name, { name, clip, srcRestQuats, srcRestPos, srcHipsY });
     }
 
     /**

@@ -153,6 +153,16 @@
     "file": "assets/voices/v2/kael/boss_0b.mp3",
     "text": "You burned my home. Now you answer for it."
    }
+  ],
+  "ready": [
+   {
+    "file": "assets/voices/v2/kael/ready_0a.mp3",
+    "text": "Ready!"
+   },
+   {
+    "file": "assets/voices/v2/kael/ready_0b.mp3",
+    "text": "Ready!"
+   }
   ]
  },
  "tirza": {
@@ -308,6 +318,16 @@
    {
     "file": "assets/voices/v2/tirza/boss_0b.mp3",
     "text": "Big man. Big target."
+   }
+  ],
+  "ready": [
+   {
+    "file": "assets/voices/v2/tirza/ready_0a.mp3",
+    "text": "Ready!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/ready_0b.mp3",
+    "text": "Ready!"
    }
   ]
  },
@@ -465,6 +485,16 @@
     "file": "assets/voices/v2/boran/boss_0b.mp3",
     "text": "You. I have been looking for you."
    }
+  ],
+  "ready": [
+   {
+    "file": "assets/voices/v2/boran/ready_0a.mp3",
+    "text": "Ready!"
+   },
+   {
+    "file": "assets/voices/v2/boran/ready_0b.mp3",
+    "text": "Ready!"
+   }
   ]
  },
  "lyra": {
@@ -621,6 +651,16 @@
     "file": "assets/voices/v2/lyra/boss_0b.mp3",
     "text": "The bigger they are, the easier the shot."
    }
+  ],
+  "ready": [
+   {
+    "file": "assets/voices/v2/lyra/ready_0a.mp3",
+    "text": "Ready!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/ready_0b.mp3",
+    "text": "Ready!"
+   }
   ]
  },
  "jael": {
@@ -768,6 +808,16 @@
    {
     "file": "assets/voices/v2/jael/boss_0b.mp3",
     "text": "Come closer. Do not be afraid."
+   }
+  ],
+  "ready": [
+   {
+    "file": "assets/voices/v2/jael/ready_0a.mp3",
+    "text": "Ready."
+   },
+   {
+    "file": "assets/voices/v2/jael/ready_0b.mp3",
+    "text": "Ready."
    }
   ]
  },

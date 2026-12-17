@@ -40,3 +40,6 @@ __pycache__/
 # OS junk
 .DS_Store
 Thumbs.db
+
+# High scores kept while testing the service locally
+GoldenAxeWeb/backend/data/

@@ -35,6 +35,35 @@ function softArc(inner, outer, start, length, n = 24) {
     return geo;
 }
 
+/** A capsule standing up, its two halves in different colours with a gold band between them. */
+function capsule(topMat, botMat, bandMat) {
+    const body = new THREE.Group();
+    const r = 0.165;
+    for (const [mat, up] of [[topMat, 1], [botMat, -1]]) {
+        const half = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.20, 18), mat);
+        half.position.y = up * 0.10;
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 12, 0, Math.PI * 2, up > 0 ? 0 : Math.PI / 2, Math.PI / 2), mat);
+        cap.position.y = up * 0.20;
+        body.add(half, cap);
+    }
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.168, 0.022, 8, 22), bandMat);
+    band.rotation.x = Math.PI / 2;
+    body.add(band);
+    return body;
+}
+
+/** A flat heart, as wide as it is high. */
+function heartShape(size) {
+    const s = size / 2;
+    const h = new THREE.Shape();
+    h.moveTo(0, -s);
+    h.bezierCurveTo(-s * 0.5, -s * 0.45, -s, -s * 0.1, -s, s * 0.4);
+    h.bezierCurveTo(-s, s * 1.05, -s * 0.15, s * 1.1, 0, s * 0.5);
+    h.bezierCurveTo(s * 0.15, s * 1.1, s, s * 1.05, s, s * 0.4);
+    h.bezierCurveTo(s, -s * 0.1, s * 0.5, -s * 0.45, 0, -s);
+    return new THREE.ShapeGeometry(h, 8);
+}
+
 export class VfxManager {
     constructor(scene) {
         this.scene = scene;
@@ -1436,7 +1465,7 @@ export class VfxManager {
     }
 
     /**
-     * @param {string} type valor | food | health_pill
+     * @param {string} type valor | food | health_pill | life_pill
      * @param {THREE.Vector3} pos where it comes to rest
      * @param {THREE.Vector3} [tossFrom] thrown from here in an arc, instead of appearing in place
      */
@@ -1508,21 +1537,7 @@ export class VfxManager {
                 metalness: 0.18,
             });
 
-            // Upper crimson half (cylinder + dome cap)
-            const topBody = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.20, 18), redMat);
-            topBody.position.y = 0.10;
-            const topCap = new THREE.Mesh(new THREE.SphereGeometry(0.165, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2), redMat);
-            topCap.position.y = 0.20;
-
-            // Lower pearlescent emerald-white half (cylinder + dome cap)
-            const botBody = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.165, 0.20, 18), ivoryMat);
-            botBody.position.y = -0.10;
-            const botCap = new THREE.Mesh(new THREE.SphereGeometry(0.165, 18, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), ivoryMat);
-            botCap.position.y = -0.20;
-
-            // Forged gold equator collar band
-            const band = new THREE.Mesh(new THREE.TorusGeometry(0.168, 0.022, 8, 22), goldMat);
-            band.rotation.x = Math.PI / 2;
+            pillPivot.add(capsule(redMat, ivoryMat, goldMat));
 
             // Glowing medical + cross emblem on front & back of capsule
             const crossMat = new THREE.MeshBasicMaterial({ color: 0x62ff9e });
@@ -1534,7 +1549,6 @@ export class VfxManager {
                 pillPivot.add(cv, ch);
             }
 
-            pillPivot.add(topBody, topCap, botBody, botCap, band);
             grp.add(pillPivot);
 
             const healRing = new THREE.Mesh(
@@ -1554,6 +1568,46 @@ export class VfxManager {
             const light = new VirtualLight(0x4eff8a, 16, 6.5, 1.7);
             light.position.y = 0.1;
             grp.add(healRing, light);
+        } else if (type === 'life_pill') {
+            // The hidden extra life: larger than a health pill, gold over ivory with a red heart, and a shaft of
+            // light standing over it, so that nobody takes it for one or runs past it.
+            const brightGold = new THREE.MeshStandardMaterial({
+                color: 0xffc93c, emissive: 0xffa012, emissiveIntensity: 0.85, roughness: 0.16, metalness: 0.55,
+            });
+            const ivoryMat = new THREE.MeshStandardMaterial({
+                color: 0xfffaf0, emissive: 0xffe6b4, emissiveIntensity: 0.5, roughness: 0.16, metalness: 0.18,
+            });
+            const pill = capsule(brightGold, ivoryMat, goldMat);
+            const heartMat = new THREE.MeshBasicMaterial({ color: 0xff1f3d, side: THREE.DoubleSide, fog: false });
+            const heartGeo = heartShape(0.22);
+            for (const side of [1, -1]) {
+                const heart = new THREE.Mesh(heartGeo, heartMat);
+                heart.position.set(0, 0.01, side * 0.195);
+                pill.add(heart);
+            }
+            pill.rotation.z = -0.3;
+            pill.scale.setScalar(1.35);
+
+            const ring = new THREE.Mesh(
+                new THREE.RingGeometry(0.44, 0.60, 28),
+                new THREE.MeshBasicMaterial({
+                    color: 0xffd86a, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, fog: false,
+                    side: THREE.DoubleSide, depthWrite: false,
+                })
+            );
+            ring.rotation.x = -Math.PI / 2;
+            ring.position.y = -0.44;
+
+            const shaft = new THREE.Sprite(new THREE.SpriteMaterial({
+                map: getGlowTexture(), color: 0xffcf66, transparent: true, opacity: 0.55,
+                depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+            }));
+            shaft.scale.set(0.9, 4.6, 1);
+            shaft.position.y = 1.3;
+
+            const light = new VirtualLight(0xffcf66, 22, 7.5, 1.7);
+            light.position.y = 0.2;
+            grp.add(pill, ring, shaft, light);
         } else {
             // Ornate Arched-Lid Gilded Health Provision Chest with Glowing Emerald Vitality Emblem!
             const oakMat = new THREE.MeshStandardMaterial({ color: 0x6e361c, roughness: 0.72, metalness: 0.15 });

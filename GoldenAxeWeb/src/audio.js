@@ -88,12 +88,15 @@ export class SoundEngine {
         this.sfxBus = ctx.createGain();
         this.sfxBus.gain.value = this.sfxVolume;
         this.sfxBus.connect(this.master);
+        // Music and surroundings have one more control between them and the rest: see stepBack.
+        this.behind = ctx.createGain();
+        this.behind.connect(this.master);
         this.musicBus = ctx.createGain();
         this.musicBus.gain.value = this.musicVolume;
-        this.musicBus.connect(this.master);
+        this.musicBus.connect(this.behind);
         this.ambBus = ctx.createGain();
         this.ambBus.gain.value = this.sfxVolume;
-        this.ambBus.connect(this.master);
+        this.ambBus.connect(this.behind);
 
         // Short generated room tail: decaying filtered noise, different in each ear.
         const dur = 1.5;
@@ -164,6 +167,21 @@ export class SoundEngine {
             this.sfxBus.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05);
             this.ambBus.gain.setTargetAtTime(v, this.ctx.currentTime, 0.05);
         }
+    }
+
+    /**
+     * While somebody speaks, the music and the surroundings step back; a breath after it they come forward again
+     * (and stay where they are if the next one speaks before that).
+     * @param {boolean} on
+     * @param {number} [level] how much is left of them meanwhile
+     */
+    stepBack(on, level = 0.4) {
+        if (!this.behind) return;
+        const t = this.ctx.currentTime;
+        const { gain } = this.behind;
+        gain.cancelScheduledValues(t);
+        if (on) gain.setTargetAtTime(level, t, 0.09);
+        else gain.setTargetAtTime(1, t + 0.6, 0.5);
     }
 
     /** Place the next sound left or right: `sound.at(pan).playHit()`; pan is -1..1. */

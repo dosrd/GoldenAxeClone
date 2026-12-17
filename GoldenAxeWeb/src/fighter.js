@@ -5,12 +5,13 @@ import { ROAD_MIN_Z, ROAD_MAX_Z } from './world.js';
 import { BASE_HP, MELEE_DAMAGE } from './stages.js';
 import { MixamoAnimRetargeter } from './animRetarget.js';
 import { refineModelMaterials, attachCharacterGear } from './characterForge.js';
-import { VirtualLight } from './render/lights.js';
+import { VirtualLight, lightAsFighter } from './render/lights.js';
 import { TwistJoints } from './twistJoints.js';
 import { BOW_IDLE, buildBowIdleClip } from './bowIdle.js';
 import { withRetry } from './loadRetry.js';
 import { WorldGroup } from './lash.js';
 import { edgeGlow } from './edgeGlow.js';
+import { RoundKick, KICK_BONES, KICK_DUR, kickIsLive } from './roundKick.js';
 
 const gltfLoader = new GLTFLoader();
 const modelCache = new Map();
@@ -81,7 +82,6 @@ const RISE_ANIM_SPEED = 1.15;
 const SWING_FROM = { ATTACK_1: 0.53, ATTACK_2: 0.36, ATTACK_3: 0.2 };
 /** When the weapon comes down in the clip of the leaping blow. */
 export const LEAP_BLOW = 1.19;
-const KICK_DUR = 0.40;
 const KNEE_DUR = 0.38;
 const BACKHAND_DUR = 0.46;
 // Moves posed on the bones each frame over the idle stance, instead of played from a clip.
@@ -323,6 +323,7 @@ export class Fighter3D {
         this.contactShadow.rotation.x = -Math.PI / 2;
         this.contactShadow.position.y = 0.018;
         this.root.add(this.contactShadow);
+        lightAsFighter(this.root);
 
         // Retarget all 16 Mixamo mocap clips (14 melee + 2 archery) onto this cloned skeleton
         this.mixer = new THREE.AnimationMixer(this.model);
@@ -417,12 +418,12 @@ export class Fighter3D {
         this.model.traverse((obj) => {
             if (!obj.isBone) return;
             const n = MixamoAnimRetargeter.normalizeBoneName(obj.name);
-            if ([
-                'hips', 'spine', 'spine1', 'spine2', 'head', 'rightupleg', 'rightleg', 'rightfoot', 'leftupleg', 'leftleg', 'leftfoot',
-                'rightarm', 'rightforearm', 'righthand', 'leftarm', 'leftforearm', 'lefthand',
-            ].includes(n)) this.kickBones[n] = obj;
+            if (KICK_BONES.includes(n)) this.kickBones[n] = obj;
         });
+        // The heroes' kick is measured on the body as it was modelled, so before any clip has moved it.
+        this.roundKick = this.role === 'player' && KICK_BONES.every((n) => this.kickBones[n]) ? new RoundKick(this) : null;
         this.kickCooldown = 0;
+        this.onAttack = null;        // called as each of the hero's attacks begins; the game counts them
         this.kickAge = 0;
         this.kickPhaseOverride = null;
         // Footwork of a posed move: where each foot was put down (world space), and working values.
@@ -438,6 +439,13 @@ export class Fighter3D {
         this.bladeAimBlend = 0;
         this.bladeAim = new THREE.Vector3().copy(THRUST_DIR);
         this.bladeFlat = new THREE.Vector3();
+        // ...or leave it in the off hand alone: 0-1, how far, and how far down the hilt that hand holds it.
+        this.offHandHold = 0;
+        this.offHandGrip = 0.2;
+        // The same for a bow: 0-1, how far it is turned to point along bowAim, and how far it is canted over (radians).
+        this.bowAimBlend = 0;
+        this.bowAim = new THREE.Vector3(0, 0, 1);
+        this.bowCant = 0;
         this.hipHeight = 1.1;
 
         // A boss stands out from the dark behind it: a soft light of its own colour on the camera side.
@@ -854,10 +862,15 @@ export class Fighter3D {
                 t.aimDir.set(0.24, -0.10, 0.96).normalize();
             }
         }
+        if (this.bowAimBlend > 0) t.aimDir.lerp(this.bowAim, this.bowAimBlend).normalize();
         t.side.crossVectors(t.aimDir, t.upY);
         if (t.side.lengthSq() < 0.001) t.side.set(1, 0, 0);
         else t.side.normalize();
         t.up.crossVectors(t.side, t.aimDir).normalize();
+        if (this.bowAimBlend > 0) {
+            t.up.applyAxisAngle(t.aimDir, this.bowCant * this.bowAimBlend);
+            t.side.crossVectors(t.aimDir, t.up);
+        }
         t.mat4.makeBasis(t.aimDir, t.up, t.side);
         t.wantQ.setFromRotationMatrix(t.mat4);
 
@@ -1026,6 +1039,7 @@ export class Fighter3D {
         rig.group.quaternion.setFromRotationMatrix(t.mat4);
         // Lock upper hilt/haft dead-center inside RightHand's closed palm!
         rig.group.position.copy(t.rLoc);
+        if (this.offHandHold > 0) rig.group.position.lerp(t.lLoc.addScaledVector(t.bladeY, this.offHandGrip), this.offHandHold);
     }
 
     /**
@@ -1158,7 +1172,7 @@ export class Fighter3D {
         return true;
     }
 
-    /** Standing front kick: short reach, shoves the target away and breaks a raised guard. */
+    /** Round kick (roundKick.js): short reach, shoves the target away and breaks a raised guard. */
     triggerKick() {
         if (this.isBlocking) this.setBlocking(false);
         if (!this.onGround || this.kickCooldown > 0) return false;
@@ -1168,8 +1182,10 @@ export class Fighter3D {
         this.kickAge = 0;
         this.kickCooldown = 0.5;
         this.comboQueued = false;
+        this.onAttack?.();
         this.vel.x = (this.facingRight ? 1 : -1) * 1.6;
         this.vel.z = 0;
+        this.roundKick?.begin(this);
         this.playAnim('Idle', true, 1.0, 0.05);
         return true;
     }
@@ -1192,6 +1208,7 @@ export class Fighter3D {
         this.kickAge = 0;
         this.kickCooldown = 1.0;
         this.comboQueued = false;
+        this.onAttack?.();
         this.onGround = false;
         this.vel.y = 6.4;
         this.vel.x = (this.facingRight ? 1 : -1) * 12.5;
@@ -1244,6 +1261,7 @@ export class Fighter3D {
         this.chainSkills.add(skill);
         if (knee) this.kickCooldown = 0.6;
         else this.backhandCooldown = 0.8;
+        this.onAttack?.();
         this.vel.x = (this.facingRight ? 1 : -1) * (knee ? 4.6 : 2.2);
         this.vel.z = 0;
         this.playAnim('Idle', true, 1.0, 0.08);
@@ -1319,9 +1337,7 @@ export class Fighter3D {
             const ph = this.kickAge / KNEE_DUR;
             return ph > 0.28 && ph < 0.66;
         }
-        if (this.state !== 'KICK') return false;
-        const ph = this.kickAge / KICK_DUR;
-        return ph > 0.3 && ph < 0.62;
+        return this.state === 'KICK' && kickIsLive(this.kickAge);
     }
 
     /**
@@ -1411,6 +1427,8 @@ export class Fighter3D {
         this._kickPosed = true;
         // Each pose sets what it needs of these; one posed move can follow another in a chain.
         this.bladeAimBlend = 0;
+        this.offHandHold = 0;
+        this.bowAimBlend = 0;
         this.model.rotation.x = 0;
         this.model.position.set(0, 0, 0);
         const rootQ = this.root.getWorldQuaternion(new THREE.Quaternion());
@@ -1423,7 +1441,8 @@ export class Fighter3D {
         else if (this.state === 'SPECIAL') this.special.pose(b, rootQ, this);
         else if (this.state === 'MOUNTED' && this.mount) this.mount.pose(b, rootQ, this);
         else if (this.state !== 'KICK' && this.stance) this.stance.pose(b, rootQ, this);
-        else this.poseKick(b, rootQ);
+        // Last, and for a moment longer than the kick itself: it goes over into whatever he does next.
+        if (this.roundKick?.on) this.roundKick.pose(this, this._poseDt);
         for (const [bone, rec] of this._kickMem) rec.written.copy(bone.quaternion);
     }
 
@@ -1484,16 +1503,6 @@ export class Fighter3D {
         this.bladeAim.set(-0.3, -0.62, 0.72).normalize();                                 // the weapon hangs in the pinned hand
         this.bladeFlat.set(0, 0, 0);
         this.bladeAimBlend = 1;
-    }
-
-    poseKick(b, rootQ) {
-        const ph = this.kickPhaseOverride ?? Math.min(1, this.kickAge / KICK_DUR);
-        const k = ph < 0.3 ? ph / 0.3 : ph < 0.6 ? 1 : Math.max(0, 1 - (ph - 0.6) / 0.4);
-        const ext = ph < 0.16 ? 0 : ph < 0.32 ? (ph - 0.16) / 0.16 : ph < 0.6 ? 1 : Math.max(0, 1 - (ph - 0.6) / 0.18);
-        this._pitchBone(b.spine, -0.22 * k, rootQ);            // lean back as the leg goes out
-        this._pitchBone(b.rightupleg, -1.55 * k, rootQ);
-        // Bent at the chamber, then snapped out straight (the idle stance itself has bent knees).
-        this._pitchBone(b.rightleg, 1.6 * k * (1 - ext) - 0.55 * k * ext, rootQ);
     }
 
     /** Knee driven up and in ahead of the body, the hips behind it, hands and hilt lifted clear. */
@@ -1689,6 +1698,8 @@ export class Fighter3D {
     clearKickPose() {
         this._kickPosed = false;
         this.bladeAimBlend = 0;
+        this.offHandHold = 0;
+        this.bowAimBlend = 0;
         this.model.rotation.x = 0;
         this.model.position.set(0, 0, 0);
         for (const [bone, rec] of this._kickMem) {
@@ -1727,6 +1738,7 @@ export class Fighter3D {
      */
     startWhirlwind() {
         if (this.isArcherHero) this.setArcherCombatMode(true);
+        this.onAttack?.();
         this.state = 'WHIRLWIND';
         this.whirlwindDuration = 1.14; // 0.38s per full 360° revolution × 3 spins
         this.stateTimer = this.whirlwindDuration;
@@ -1766,6 +1778,7 @@ export class Fighter3D {
     triggerMagic() {
         if (this.isBlocking) this.setBlocking(false);
         if (['DEAD', 'MAGIC', 'KNOCKDOWN', 'GET_UP', 'DIVE'].includes(this.state)) return false;
+        this.onAttack?.();
         this.state = 'MAGIC';
         this.stateTimer = 1.15;
         this.invulnTimer = 1.35;
@@ -1780,6 +1793,7 @@ export class Fighter3D {
             dur /= this.attackTempo;
             speed *= this.attackTempo;
         }
+        this.onAttack?.();
         this.state = stateName;
         this.stateTimer = dur;
         this.attackHitApplied = false;
@@ -2003,7 +2017,8 @@ export class Fighter3D {
             this.kickAge += dt;
             this._poseDt = dt;
             this.applyKickPose();
-        } else if (held) {
+        } else if (held || this.roundKick?.on) {
+            this._poseDt = dt;
             this.applyKickPose();
         } else if (this._kickPosed) {
             this.clearKickPose();

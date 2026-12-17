@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { VirtualLight } from './render/lights.js';
+import { VirtualLight, lightAsFighter } from './render/lights.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { ROAD_MIN_Z, ROAD_MAX_Z } from './world.js';
@@ -165,6 +165,7 @@ export class WildDog3D {
             obj.material = m;
             this.dogMaterials.push({ mat: m, baseColor: coat.clone(), hasEmbers: !!m.emissiveMap });
         });
+        lightAsFighter(clone);
 
         this.bodyGroup.add(wrapper);
 

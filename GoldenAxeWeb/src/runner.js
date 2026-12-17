@@ -91,8 +91,11 @@ export class LootRunner {
         return drop;
     }
 
-    /** @returns {boolean} false once it has run off and should be put away */
-    update(dt, camX) {
+    /**
+     * @param {number} gone how far from the middle of the view it is well out of sight
+     * @returns {boolean} false once it has run off and should be put away
+     */
+    update(dt, camX, gone) {
         if (!this.active) return false;
         this.age += dt;
         this.life -= dt;
@@ -122,7 +125,7 @@ export class LootRunner {
             this.pack.position.set(tmp.x, tmp.y + 0.02, tmp.z - 0.17);
         }
 
-        if (Math.abs(this.pos.x - camX) > 12.5) {
+        if (Math.abs(this.pos.x - camX) > gone) {
             this.active = false;
             this.root.visible = false;
             return false;

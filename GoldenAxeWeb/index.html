@@ -4,6 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>BATTLE AXE 3D — Rescue of Ziklag</title>
+    <!-- Where the high score service is (see DEPLOY.md). Only used in the live game, never in play on this computer.
+         Its full address if it is not on this site, or "off" for a game without high scores. -->
+    <meta name="high-scores" content="/api" />
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="style.css" />
     <script type="importmap">
@@ -35,7 +38,11 @@
                 <p class="eyebrow">The Rescue of Ziklag</p>
                 <h1 class="logo logo-small">Battle Axe</h1>
             </div>
-            <button id="btn-title-settings" class="btn btn-ghost" type="button">Settings</button>
+            <div class="title-actions">
+                <button id="btn-title-player" class="btn btn-ghost hidden" type="button"><span id="title-player-label"></span><span id="title-player-name" class="player-name"></span></button>
+                <button id="btn-title-scores" class="btn btn-ghost" type="button">High scores</button>
+                <button id="btn-title-settings" class="btn btn-ghost" type="button">Settings</button>
+            </div>
         </header>
 
         <div id="hero-tags" class="hero-tags"></div>
@@ -79,7 +86,7 @@
                 <div class="plate-body">
                     <div class="plate-row">
                         <span id="hud-name" class="plate-name"></span>
-                        <span id="hud-revives" class="pips" title="Revives left"></span>
+                        <span id="hud-lives" class="pips" title="Lives left"></span>
                     </div>
                     <div class="bar bar-hp">
                         <div id="hud-hp-ghost" class="bar-ghost"></div>
@@ -163,6 +170,8 @@
         </div>
         <div id="hud-combo" class="combo hidden"><b id="hud-combo-n">0</b><span>hits</span></div>
         <div id="hud-advance" class="advance hidden"><span>Advance</span><i></i></div>
+        <!-- The slave wagon being fought over is out of the picture: which way, and how far -->
+        <div id="hud-wagon-off" class="advance wagon-off hidden" aria-hidden="true"><span id="hud-wagon-off-text"></span><i></i></div>
         <div id="hud-subtitle" class="subtitle hidden"></div>
         <div id="world-layer" class="world-layer"></div>
     </div>
@@ -177,20 +186,20 @@
     </div>
 
     <!-- Night vigil between chapters: the warrior kneels in the 3D scene behind; a scripture scroll opens here,
-         and the player may pick who fights the next chapter -->
+         and the player may pick who fights the next chapter. At Amen it closes, and the warrior rises -->
     <section id="interlude" class="interlude hidden">
         <div class="interlude-veil"></div>
         <div class="interlude-panel">
             <p id="vigil-kicker" class="eyebrow interlude-kicker"></p>
             <div id="vigil-scroll" class="vscroll">
-                <i class="vscroll-rod"></i>
                 <div class="vscroll-sheet">
                     <div class="vscroll-page" aria-live="polite">
                         <p id="vigil-verse" class="vscroll-verse"></p>
                         <p id="vigil-ref" class="vscroll-ref"></p>
                     </div>
                 </div>
-                <i class="vscroll-rod"></i>
+                <i class="vscroll-rod left"></i>
+                <i class="vscroll-rod right"></i>
             </div>
             <div class="interlude-champion">
                 <span class="label">Tomorrow's champion</span>
@@ -199,6 +208,7 @@
             </div>
             <button id="btn-vigil" class="btn btn-primary interlude-btn" type="button" disabled>Amen <kbd>Enter</kbd></button>
         </div>
+        <p id="vigil-cry" class="interlude-cry" aria-live="assertive"><span id="vigil-cry-speaker"></span><b id="vigil-cry-words"></b></p>
     </section>
 
     <!-- Chapter card -->
@@ -273,10 +283,56 @@
         </div>
     </section>
 
-    <!-- The last scene: the champions break the great gate and the people come out. Played in 3D behind this;
-         here are the cinema bars, the line under the picture and the way to skip it -->
+    <!-- The opening: Ziklag, the raid and David's charge, then a short practice. Played in 3D behind this, or as a drawn
+         film in it (src/cartoon.js); here are the way to skip it, the cinema bars, the words, and the keys the practice
+         teaches -->
+    <section id="prologue" class="prologue hidden" aria-label="The opening">
+        <div class="prologue-dark"><p id="prologue-told" class="prologue-told"></p></div>
+        <div class="prologue-gate">
+            <p class="eyebrow">The Rescue of Ziklag</p>
+            <p class="logo">Battle Axe</p>
+            <p class="prologue-press">Press any key</p>
+        </div>
+        <p id="prologue-by" class="prologue-by"><span>A game by</span>Deji Aladejebi</p>
+        <div id="prologue-card" class="prologue-card">
+            <p id="prologue-card-title" class="prologue-card-title"></p>
+            <p id="prologue-card-name" class="prologue-card-name"></p>
+        </div>
+        <p id="prologue-caption" class="finale-caption prologue-caption" aria-live="polite"><span id="prologue-who"></span><span id="prologue-line"></span></p>
+        <div id="lesson" class="practice">
+            <p id="lesson-told" class="lesson-told" aria-live="polite"></p>
+            <div id="lesson-card" class="lesson-card" aria-live="polite">
+                <span id="lesson-keys" class="lesson-keys"></span>
+                <span class="lesson-what"><b id="lesson-name" class="lesson-name"></b><span id="lesson-note" class="lesson-note"></span></span>
+            </div>
+            <div id="lesson-pips" class="lesson-pips" aria-hidden="true"></div>
+        </div>
+        <button id="btn-prologue-skip" class="btn prologue-skip" type="button">Skip intro <kbd>Esc</kbd></button>
+    </section>
+
+    <!-- The last scene: the champions break the great gate and the people come out, while the credits roll up beside
+         them. Played in 3D behind this; here are the cinema bars, the line under the picture, the credits and the way
+         to skip it -->
     <section id="finale" class="finale hidden">
         <p id="finale-caption" class="finale-caption" aria-live="polite"></p>
+        <div class="credits">
+            <div class="credits-window">
+                <div id="credits-roll" class="credits-roll">
+                    <p class="eyebrow">The Rescue of Ziklag</p>
+                    <p class="logo logo-small">Battle Axe</p>
+                    <dl>
+                        <div><dt>Story by</dt><dd>Deji Aladejebi</dd></div>
+                        <div><dt>Story based on the Book of</dt><dd>1 Samuel 30</dd></div>
+                        <div><dt>Produced by</dt><dd>Deji Aladejebi</dd></div>
+                        <div><dt>Directed by</dt><dd>Deji Aladejebi</dd></div>
+                        <div><dt>Testing team</dt><dd>Oby, Imole and Temi Aladejebi</dd></div>
+                        <div><dt>Game art</dt><dd>Deji Aladejebi</dd><dd class="with">with Meshy and ElevenLabs</dd></div>
+                        <div><dt>Engineers</dt><dd>Deji Aladejebi</dd><dd class="with">with Fable, Opus and Astra models</dd></div>
+                        <div><dt>Backend by</dt><dd>Jane Omowale</dd></div>
+                    </dl>
+                </div>
+            </div>
+        </div>
         <button id="btn-finale-skip" class="finale-skip" type="button">Skip <kbd>Enter</kbd></button>
     </section>
 
@@ -290,10 +346,46 @@
                 <div id="end-rating" class="rating">A</div>
                 <dl id="end-stats" class="end-stats"></dl>
             </div>
+            <p id="end-record" class="end-record hidden" aria-live="polite"></p>
             <div class="card-actions card-actions-row">
                 <button id="btn-end-primary" class="btn btn-primary" type="button">Play again</button>
+                <button id="btn-end-scores" class="btn" type="button">High scores</button>
                 <button id="btn-end-title" class="btn" type="button">Return to title</button>
             </div>
+        </div>
+    </section>
+
+    <!-- The player's name, asked for before the first campaign of the live game -->
+    <section id="screen-name" class="screen screen-blur hidden" role="dialog" aria-modal="true" aria-labelledby="name-title">
+        <form id="name-form" class="card card-name" novalidate>
+            <h2 id="name-title" class="card-title">Your name</h2>
+            <p class="card-text">It stands beside your rescues in the high scores, where everybody can read it. A nickname is best.</p>
+            <div class="field">
+                <label class="label" for="name-input">Player name</label>
+                <input id="name-input" class="input" type="text" maxlength="32" autocomplete="nickname" spellcheck="false" enterkeyhint="go" aria-describedby="name-note" />
+                <p id="name-note" class="field-note" aria-live="polite"></p>
+            </div>
+            <div class="card-actions card-actions-row">
+                <button class="btn btn-primary" type="submit"><span id="name-save-label">Begin</span> <kbd>Enter</kbd></button>
+                <button id="btn-name-cancel" class="btn btn-ghost" type="button">Back <kbd>Esc</kbd></button>
+            </div>
+        </form>
+    </section>
+
+    <!-- High scores: opened from the title screen and from the last card -->
+    <section id="screen-scores" class="screen screen-blur hidden" role="dialog" aria-modal="true" aria-labelledby="scores-title">
+        <div class="card card-scores">
+            <h2 id="scores-title" class="card-title">High scores</h2>
+            <div id="scores-seg" class="seg" role="radiogroup" aria-label="Ranked by"></div>
+            <div class="scores-window">
+                <table id="scores-table" class="scores hidden">
+                    <thead><tr><th class="rank" aria-label="Place"></th><th class="who">Player</th><th class="freed">Slaves freed</th><th class="time">Time</th><th class="attacks">Attacks</th><th class="difficulty">Difficulty</th></tr></thead>
+                    <tbody id="scores-rows"></tbody>
+                </table>
+                <p id="scores-note" class="scores-note" aria-live="polite"></p>
+                <button id="btn-scores-again" class="btn hidden" type="button">Try again</button>
+            </div>
+            <button id="btn-scores-close" class="btn btn-ghost" type="button">Close <kbd>Esc</kbd></button>
         </div>
     </section>
 

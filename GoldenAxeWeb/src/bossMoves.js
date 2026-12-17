@@ -923,8 +923,9 @@ export class BossMoves {
                 x = clamp(p.x + side * (2.5 + rank * 1.3 + Math.random() * 0.7), min + 1.2, max - 1.2);
                 z = clamp(p.z + (i % 2 ? 1 : -1) * (0.6 + Math.random() * 0.9), ROAD_MIN_Z + 0.5, ROAD_MAX_Z - 0.5);
             } else {
-                if (side < 0 && g.camX - 10.6 < g.stageMinX - 2.5) side = 1;
-                x = g.camX + side * (10.6 + rank * 1.5);
+                const off = g.outOfSight();
+                if (side < 0 && g.camX - off < g.stageMinX - 2.5) side = 1;
+                x = g.entryX(side) + side * rank * 1.5;
                 z = clamp(boss.pos.z * 0.4 + ((i % 3) - 1) * 1.5, ROAD_MIN_Z + 0.5, ROAD_MAX_Z - 0.5);
             }
             const ready = this.reserve.findIndex((r) => r.key === key);
@@ -1031,12 +1032,12 @@ export class BossMoves {
             e.facingRight = f.dir > 0;
             e.vel.x = f.dir * Math.max(6.5, e.runSpeed * 1.3) * Math.min(1, 0.35 + f.t * 2);
             e.vel.z = 0;
-            if (Math.abs(e.pos.x - g.camX) > 11 || f.t > 5) e.removed = true;
+            if (Math.abs(e.pos.x - g.camX) > g.outOfSight() + 0.4 || f.t > 5) e.removed = true;
         }
         for (const d of g.wildDogs) {
             if (!d.alive) continue;
             if (d.state !== 'FLEE' && d.state !== 'HURT') d.flee(awayFrom(d.pos));
-            if (Math.abs(d.pos.x - g.camX) > 12) d.removed = true;
+            if (Math.abs(d.pos.x - g.camX) > g.outOfSight() + 1.4) d.removed = true;
         }
     }
 
