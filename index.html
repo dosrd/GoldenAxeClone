@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BATTLE AXE 3D — Rescue of Ziklag</title>
+    <!-- Where the high score service is (see DEPLOY.md). Only used in the live game, never in play on this computer.
+         Its full address if it is not on this site, or "off" for a game without high scores. -->
+    <meta name="high-scores" content="off" />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="style.css" />
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "./vendor/three/three.module.js",
+                "three/addons/": "./vendor/three/addons/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Loading -->
+    <section id="screen-loading" class="screen screen-solid">
+        <div class="loading-inner">
+            <p class="eyebrow">The Rescue of Ziklag</p>
+            <h1 class="logo">Battle Axe</h1>
+            <div class="progress"><div id="loading-fill" class="progress-fill"></div></div>
+            <p id="loading-label" class="loading-label">Preparing</p>
+        </div>
+    </section>
+
+    <!-- Title / champion select -->
+    <section id="screen-title" class="screen hidden">
+        <header class="title-head">
+            <div>
+                <p class="eyebrow">The Rescue of Ziklag</p>
+                <h1 class="logo logo-small">Battle Axe</h1>
+            </div>
+            <div class="title-actions">
+                <button id="btn-title-player" class="btn btn-ghost hidden" type="button"><span id="title-player-label"></span><span id="title-player-name" class="player-name"></span></button>
+                <button id="btn-title-scores" class="btn btn-ghost" type="button">High scores</button>
+                <button id="btn-title-settings" class="btn btn-ghost" type="button">Settings</button>
+            </div>
+        </header>
+
+        <div id="hero-tags" class="hero-tags"></div>
+
+        <footer class="dock">
+            <div class="dock-hero">
+                <p id="dock-title" class="eyebrow"></p>
+                <h2 id="dock-name" class="dock-name"></h2>
+                <p id="dock-blurb" class="dock-blurb"></p>
+                <p id="dock-quote" class="dock-quote" aria-live="polite"></p>
+            </div>
+            <div class="dock-stats">
+                <div id="dock-stat-rows"></div>
+                <p class="dock-art"><span id="dock-art-label" class="label">Grace</span> <b id="dock-art"></b></p>
+                <p id="dock-art-blurb" class="field-note"></p>
+            </div>
+            <div class="dock-setup">
+                <div class="field">
+                    <span class="label">Difficulty</span>
+                    <div id="difficulty-seg" class="seg" role="radiogroup" aria-label="Difficulty"></div>
+                    <p id="difficulty-blurb" class="field-note"></p>
+                </div>
+                <div class="field">
+                    <label class="label" for="chapter-select">Begin at</label>
+                    <select id="chapter-select" class="select"></select>
+                </div>
+                <div id="continue-wrap" class="continue hidden">
+                    <button id="btn-continue" class="btn btn-primary" type="button"><span id="continue-label">Continue</span><kbd>Enter</kbd></button>
+                    <p id="continue-detail" class="field-note"></p>
+                </div>
+                <button id="btn-begin" class="btn btn-primary" type="button">Begin the rescue <kbd>Enter</kbd></button>
+            </div>
+        </footer>
+    </section>
+
+    <!-- In-game HUD -->
+    <div id="hud" class="hidden">
+        <div class="hud-top">
+            <div class="plate">
+                <div id="hud-sigil" class="sigil"><span id="hud-sigil-letter">K</span></div>
+                <div class="plate-body">
+                    <div class="plate-row">
+                        <span id="hud-name" class="plate-name"></span>
+                        <span id="hud-lives" class="pips" title="Lives left"></span>
+                    </div>
+                    <div class="bar bar-hp">
+                        <div id="hud-hp-ghost" class="bar-ghost"></div>
+                        <div id="hud-hp" class="bar-fill"></div>
+                    </div>
+                    <div class="plate-row plate-row-valor">
+                        <div class="bar bar-valor">
+                            <div id="hud-valor" class="bar-fill"></div>
+                            <i class="tick" style="left:33.33%"></i>
+                            <i class="tick" style="left:66.66%"></i>
+                        </div>
+                        <span id="hud-art" class="art-chip"><span id="hud-art-name"></span><b id="hud-art-level" class="art-level"></b><kbd>D</kbd></span>
+                    </div>
+                    <div id="hud-arrows" class="arrow-chip hidden" title="Arrows left this chapter. B puts the bow away or takes it up.">
+                        <svg viewBox="0 0 30 8" aria-hidden="true"><path d="M3 4h21M24 1l5 3-5 3zM1 1l3 3-3 3M4.5 1l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        <b id="hud-arrows-n">100</b><span id="hud-arrows-label">arrows</span><kbd>B</kbd>
+                    </div>
+                    <div id="hud-queue" class="queue-chip hidden"></div>
+                </div>
+            </div>
+
+            <div id="boss" class="boss hidden">
+                <div class="boss-head">
+                    <span id="boss-name" class="boss-name"></span>
+                </div>
+                <div class="boss-frame">
+                    <div class="bar bar-boss">
+                        <div id="boss-ghost" class="bar-ghost"></div>
+                        <div id="boss-fill" class="bar-fill"></div>
+                        <i class="tick" style="left:62%"></i>
+                        <i class="tick" style="left:30%"></i>
+                    </div>
+                </div>
+                <div class="boss-foot">
+                    <span id="boss-epithet" class="boss-epithet"></span>
+                    <span class="boss-state">
+                        <span id="boss-status" class="boss-status"></span>
+                        <span id="boss-phase" class="boss-phase" aria-hidden="true"><i></i><i></i><i></i></span>
+                    </span>
+                </div>
+            </div>
+
+            <!-- The slave wagon being fought over: the road it has left, the clock, and its lock -->
+            <div id="wagon" class="wagon hidden">
+                <div class="boss-head"><span id="wagon-name" class="boss-name wagon-name"></span></div>
+                <div class="wagon-way">
+                    <div class="wagon-track"><i id="wagon-done" class="wagon-done"></i><i id="wagon-mark" class="wagon-mark"></i></div>
+                    <b id="wagon-clock" class="wagon-clock"></b>
+                </div>
+                <div class="wagon-foot">
+                    <span class="label">Lock</span>
+                    <div class="bar bar-lock"><div id="wagon-lock" class="bar-fill"></div></div>
+                    <span id="wagon-status" class="wagon-status"></span>
+                    <span id="wagon-road" class="wagon-where"></span>
+                </div>
+            </div>
+
+            <div class="status">
+                <div class="status-chapter">
+                    <span id="hud-chapter" class="label"></span>
+                    <span id="hud-stage" class="status-title"></span>
+                </div>
+                <div class="status-row">
+                    <span class="stat"><span class="label">Score</span><b id="hud-score">0</b></span>
+                    <span class="stat"><span class="label">Freed</span><b id="hud-captives">0</b><span id="hud-captive-pips" class="souls"></span></span>
+                    <button id="btn-pause" class="icon-btn" type="button" aria-label="Pause"><i></i><i></i></button>
+                </div>
+            </div>
+        </div>
+
+        <div id="hud-objective" class="objective hidden"></div>
+        <div id="hud-banner" class="banner hidden"><span id="hud-banner-kicker" class="banner-kicker"></span><span id="hud-banner-text"></span></div>
+        <div id="hud-grip" class="grip hidden">
+            <span class="grip-text">Break free <kbd>A</kbd></span>
+            <span class="grip-bar"><i id="hud-grip-fill"></i></span>
+        </div>
+        <div id="hud-tally" class="tally hidden">
+            <span id="tally-count" class="tally-count"></span>
+            <span id="tally-pips" class="souls"></span>
+            <span id="tally-text" class="tally-text"></span>
+        </div>
+        <div id="hud-combo" class="combo hidden"><b id="hud-combo-n">0</b><span>hits</span></div>
+        <div id="hud-advance" class="advance hidden"><span>Advance</span><i></i></div>
+        <!-- The slave wagon being fought over is out of the picture: which way, and how far -->
+        <div id="hud-wagon-off" class="advance wagon-off hidden" aria-hidden="true"><span id="hud-wagon-off-text"></span><i></i></div>
+        <div id="hud-subtitle" class="subtitle hidden"></div>
+        <div id="world-layer" class="world-layer"></div>
+    </div>
+
+    <!-- Story lines -->
+    <div id="dialog" class="dialog hidden">
+        <div class="dialog-box">
+            <p id="dialog-speaker" class="eyebrow"></p>
+            <p id="dialog-text" class="dialog-text"></p>
+            <button id="btn-dialog" class="btn btn-ghost" type="button">Continue <kbd>Enter</kbd></button>
+        </div>
+    </div>
+
+    <!-- Night vigil between chapters: the warrior kneels in the 3D scene behind; a scripture scroll opens here,
+         and the player may pick who fights the next chapter. At Amen it closes, and the warrior rises -->
+    <section id="interlude" class="interlude hidden">
+        <div class="interlude-veil"></div>
+        <div class="interlude-panel">
+            <p id="vigil-kicker" class="eyebrow interlude-kicker"></p>
+            <div id="vigil-scroll" class="vscroll">
+                <div class="vscroll-sheet">
+                    <div class="vscroll-page" aria-live="polite">
+                        <p id="vigil-verse" class="vscroll-verse"></p>
+                        <p id="vigil-ref" class="vscroll-ref"></p>
+                    </div>
+                </div>
+                <i class="vscroll-rod left"></i>
+                <i class="vscroll-rod right"></i>
+            </div>
+            <div class="interlude-champion">
+                <span class="label">Tomorrow's champion</span>
+                <div id="vigil-heroes" class="seg" role="radiogroup" aria-label="Champion for the next chapter"></div>
+                <p id="vigil-hero-note" class="interlude-champion-note"></p>
+            </div>
+            <button id="btn-vigil" class="btn btn-primary interlude-btn" type="button" disabled>Amen <kbd>Enter</kbd></button>
+        </div>
+        <p id="vigil-cry" class="interlude-cry" aria-live="assertive"><span id="vigil-cry-speaker"></span><b id="vigil-cry-words"></b></p>
+    </section>
+
+    <!-- Chapter card -->
+    <section id="screen-chapter" class="screen screen-solid hidden">
+        <div class="chapter-inner">
+            <p id="chapter-kicker" class="eyebrow"></p>
+            <h2 id="chapter-title" class="chapter-title"></h2>
+            <p id="chapter-text" class="chapter-text"></p>
+            <p id="chapter-note" class="chapter-note"></p>
+            <div class="progress"><div id="chapter-fill" class="progress-fill"></div></div>
+            <button id="btn-chapter" class="btn btn-primary" type="button" disabled>Continue <kbd>Enter</kbd></button>
+            <p id="chapter-saved" class="field-note chapter-saved"></p>
+        </div>
+    </section>
+
+    <!-- Pause / settings -->
+    <section id="screen-pause" class="screen screen-blur hidden">
+        <div class="card">
+            <h2 id="pause-title" class="card-title">Paused</h2>
+            <div id="pause-actions" class="card-actions">
+                <button id="btn-resume" class="btn btn-primary" type="button">Resume <kbd>Esc</kbd></button>
+                <button id="btn-restart" class="btn" type="button">Restart chapter</button>
+                <button id="btn-quit" class="btn" type="button">Return to title</button>
+            </div>
+
+            <div id="queue-field" class="field">
+                <span class="label">Next champion</span>
+                <div id="queue-seg" class="seg" role="radiogroup" aria-label="Next champion"></div>
+                <p id="queue-note" class="field-note"></p>
+            </div>
+
+            <div class="settings">
+                <div class="field">
+                    <span class="label">Graphics</span>
+                    <div id="quality-seg" class="seg" role="radiogroup" aria-label="Graphics quality"></div>
+                    <p id="quality-note" class="field-note"></p>
+                </div>
+                <div class="field field-sliders">
+                    <label class="slider"><span class="label">Music</span><input id="opt-music-volume" type="range" min="0" max="100" step="1" value="60" /></label>
+                    <label class="slider"><span class="label">Effects</span><input id="opt-sfx-volume" type="range" min="0" max="100" step="1" value="90" /></label>
+                </div>
+                <div class="field field-inline">
+                    <label class="toggle"><input id="opt-sound" type="checkbox" checked /><span>Sound</span></label>
+                    <label class="toggle"><input id="opt-voice" type="checkbox" checked /><span>Hero voice</span></label>
+                    <label class="toggle"><input id="opt-shake" type="checkbox" checked /><span>Screen shake</span></label>
+                </div>
+            </div>
+
+            <div class="controls">
+                <span class="label">Controls</span>
+                <dl class="keys">
+                    <div><dt><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd></dt><dd>Move — double-tap to run</dd></div>
+                    <div><dt><kbd>A</kbd> / click</dt><dd>Attack — four presses chain into a whirlwind, and now and then a knee or a backhand goes in by itself</dd></div>
+                    <div><dt><kbd>W</kbd></dt><dd>Knee — body to body; winds a foe where it stands and breaks a guard</dd></div>
+                    <div><dt><kbd>R</kbd></dt><dd>Backhand cut — wide, and comes round to whoever is close behind you</dd></div>
+                    <div><dt><kbd>A</kbd> then <kbd>W</kbd> or <kbd>R</kbd></dt><dd>Work a knee or a backhand into the chain; the slashes carry on after it</dd></div>
+                    <div><dt><kbd>E</kbd></dt><dd>Kick — shoves a foe back and breaks a guard</dd></div>
+                    <div><dt>Run + <kbd>A</kbd> or <kbd>E</kbd></dt><dd>Diving thrust — weapon first, floors everyone in its path</dd></div>
+                    <div><dt><kbd>F</kbd> / right-click</dt><dd>Sweep — hits all around, knocks down</dd></div>
+                    <div><dt><kbd>S</kbd> / <kbd>Space</kbd></dt><dd>Jump — attack in the air to dive</dd></div>
+                    <div><dt><kbd>C</kbd> / <kbd>Shift</kbd></dt><dd>Block the front — raise it just in time to parry</dd></div>
+                    <div><dt><kbd>X</kbd></dt><dd>Dash through danger</dd></div>
+                    <div><dt>Slave wagon</dt><dd>Strike the lock on its door until it breaks. Nothing reaches the lock while a guard stands at the door. Knock him down or drive him off, and strike before the next one comes. Any blow floors you while you strike the lock, so turn and meet whoever comes</dd></div>
+                    <div><dt>Seized by a guard</dt><dd>Press <kbd>A</kbd> or click quickly to break free and throw him down. Strike him as he comes, or dash, and he never gets hold of you</dd></div>
+                    <div><dt><kbd>S</kbd> then <kbd>A</kbd> at the driver</dt><dd>Knocks him off the bench. The wagon stands still until another man climbs up</dd></div>
+                    <div><dt><kbd>Q</kbd></dt><dd>Choose who takes over if your champion falls</dd></div>
+                    <div><dt><kbd>B</kbd></dt><dd>Ruth and Jael only — put the bow away to keep arrows and fight with the sword; press again to take it up</dd></div>
+                    <div><dt><kbd>D</kbd></dt><dd><span id="key-art-verb">Call on grace</span> — spends one unit and throws every enemy in sight to the ground; it also makes a wagon's horse shy</dd></div>
+                </dl>
+            </div>
+            <button id="btn-pause-close" class="btn btn-ghost hidden" type="button">Close</button>
+        </div>
+    </section>
+
+    <!-- The opening: Ziklag, the raid and David's charge, then a short practice. Played in 3D behind this, or as a drawn
+         film in it (src/cartoon.js); here are the way to skip it, the cinema bars, the words, and the keys the practice
+         teaches -->
+    <section id="prologue" class="prologue hidden" aria-label="The opening">
+        <div class="prologue-dark"><p id="prologue-told" class="prologue-told"></p></div>
+        <div class="prologue-gate">
+            <p class="eyebrow">The Rescue of Ziklag</p>
+            <p class="logo">Battle Axe</p>
+            <p class="prologue-press">Press any key</p>
+        </div>
+        <p id="prologue-by" class="prologue-by"><span>A game by</span>Deji Aladejebi</p>
+        <div id="prologue-card" class="prologue-card">
+            <p id="prologue-card-title" class="prologue-card-title"></p>
+            <p id="prologue-card-name" class="prologue-card-name"></p>
+        </div>
+        <p id="prologue-caption" class="finale-caption prologue-caption" aria-live="polite"><span id="prologue-who"></span><span id="prologue-line"></span></p>
+        <div id="lesson" class="practice">
+            <p id="lesson-told" class="lesson-told" aria-live="polite"></p>
+            <div id="lesson-card" class="lesson-card" aria-live="polite">
+                <span id="lesson-keys" class="lesson-keys"></span>
+                <span class="lesson-what"><b id="lesson-name" class="lesson-name"></b><span id="lesson-note" class="lesson-note"></span></span>
+            </div>
+            <div id="lesson-pips" class="lesson-pips" aria-hidden="true"></div>
+        </div>
+        <button id="btn-prologue-skip" class="btn prologue-skip" type="button">Skip intro <kbd>Esc</kbd></button>
+    </section>
+
+    <!-- The last scene: the champions break the great gate and the people come out, while the credits roll up beside
+         them. Played in 3D behind this; here are the cinema bars, the line under the picture, the credits and the way
+         to skip it -->
+    <section id="finale" class="finale hidden">
+        <p id="finale-caption" class="finale-caption" aria-live="polite"></p>
+        <div class="credits">
+            <div class="credits-window">
+                <div id="credits-roll" class="credits-roll">
+                    <p class="eyebrow">The Rescue of Ziklag</p>
+                    <p class="logo logo-small">Battle Axe</p>
+                    <dl>
+                        <div><dt>Story by</dt><dd>Deji Aladejebi</dd></div>
+                        <div><dt>Story based on the Book of</dt><dd>1 Samuel 30</dd></div>
+                        <div><dt>Produced by</dt><dd>Deji Aladejebi</dd></div>
+                        <div><dt>Directed by</dt><dd>Deji Aladejebi</dd></div>
+                        <div><dt>Testing team</dt><dd>Oby, Imole and Temi Aladejebi</dd></div>
+                        <div><dt>Game art</dt><dd>Deji Aladejebi</dd><dd class="with">with Meshy and ElevenLabs</dd></div>
+                        <div><dt>Engineers</dt><dd>Deji Aladejebi</dd><dd class="with">with Fable, Opus and Astra models</dd></div>
+                        <div><dt>Backend by</dt><dd>Jane Omowale</dd></div>
+                    </dl>
+                </div>
+            </div>
+        </div>
+        <button id="btn-finale-skip" class="finale-skip" type="button">Skip <kbd>Enter</kbd></button>
+    </section>
+
+    <!-- Victory / defeat -->
+    <section id="screen-end" class="screen screen-blur hidden">
+        <div class="card card-end">
+            <p id="end-kicker" class="eyebrow"></p>
+            <h2 id="end-title" class="chapter-title"></h2>
+            <p id="end-text" class="chapter-text"></p>
+            <div class="end-grid">
+                <div id="end-rating" class="rating">A</div>
+                <dl id="end-stats" class="end-stats"></dl>
+            </div>
+            <p id="end-record" class="end-record hidden" aria-live="polite"></p>
+            <div class="card-actions card-actions-row">
+                <button id="btn-end-primary" class="btn btn-primary" type="button">Play again</button>
+                <button id="btn-end-scores" class="btn" type="button">High scores</button>
+                <button id="btn-end-title" class="btn" type="button">Return to title</button>
+            </div>
+        </div>
+    </section>
+
+    <!-- The player's name, asked for before the first campaign of the live game -->
+    <section id="screen-name" class="screen screen-blur hidden" role="dialog" aria-modal="true" aria-labelledby="name-title">
+        <form id="name-form" class="card card-name" novalidate>
+            <h2 id="name-title" class="card-title">Your name</h2>
+            <p class="card-text">It stands beside your rescues in the high scores, where everybody can read it. A nickname is best.</p>
+            <div class="field">
+                <label class="label" for="name-input">Player name</label>
+                <input id="name-input" class="input" type="text" maxlength="32" autocomplete="nickname" spellcheck="false" enterkeyhint="go" aria-describedby="name-note" />
+                <p id="name-note" class="field-note" aria-live="polite"></p>
+            </div>
+            <div class="card-actions card-actions-row">
+                <button class="btn btn-primary" type="submit"><span id="name-save-label">Begin</span> <kbd>Enter</kbd></button>
+                <button id="btn-name-cancel" class="btn btn-ghost" type="button">Back <kbd>Esc</kbd></button>
+            </div>
+        </form>
+    </section>
+
+    <!-- High scores: opened from the title screen and from the last card -->
+    <section id="screen-scores" class="screen screen-blur hidden" role="dialog" aria-modal="true" aria-labelledby="scores-title">
+        <div class="card card-scores">
+            <h2 id="scores-title" class="card-title">High scores</h2>
+            <div id="scores-seg" class="seg" role="radiogroup" aria-label="Ranked by"></div>
+            <div class="scores-window">
+                <table id="scores-table" class="scores hidden">
+                    <thead><tr><th class="rank" aria-label="Place"></th><th class="who">Player</th><th class="freed">Slaves freed</th><th class="time">Time</th><th class="attacks">Attacks</th><th class="difficulty">Difficulty</th></tr></thead>
+                    <tbody id="scores-rows"></tbody>
+                </table>
+                <p id="scores-note" class="scores-note" aria-live="polite"></p>
+                <button id="btn-scores-again" class="btn hidden" type="button">Try again</button>
+            </div>
+            <button id="btn-scores-close" class="btn btn-ghost" type="button">Close <kbd>Esc</kbd></button>
+        </div>
+    </section>
+
+    <div id="fatal" class="fatal hidden"></div>
+
+    <script type="module" src="src/game.js"></script>
+</body>
+</html>

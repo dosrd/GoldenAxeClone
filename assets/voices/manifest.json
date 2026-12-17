@@ -1,0 +1,1030 @@
+{
+ "kael": {
+  "select": [
+   {
+    "file": "assets/voices/v2/kael/select_0a.mp3",
+    "text": "Ready for victory!"
+   },
+   {
+    "file": "assets/voices/v2/kael/select_0b.mp3",
+    "text": "Ready for victory!"
+   },
+   {
+    "file": "assets/voices/v2/kael/select_1a.mp3",
+    "text": "Your servant awaits your command."
+   },
+   {
+    "file": "assets/voices/v2/kael/select_1b.mp3",
+    "text": "Your servant awaits your command."
+   },
+   {
+    "file": "assets/voices/v2/kael/select_2a.mp3",
+    "text": "Let's go save our people."
+   },
+   {
+    "file": "assets/voices/v2/kael/select_2b.mp3",
+    "text": "Let's go save our people."
+   }
+  ],
+  "start": [
+   {
+    "file": "assets/voices/v2/kael/start_0a.mp3",
+    "text": "They took our people. We take them back."
+   },
+   {
+    "file": "assets/voices/v2/kael/start_0b.mp3",
+    "text": "They took our people. We take them back."
+   },
+   {
+    "file": "assets/voices/v2/kael/start_1a.mp3",
+    "text": "On me. We end this."
+   },
+   {
+    "file": "assets/voices/v2/kael/start_1b.mp3",
+    "text": "On me. We end this."
+   }
+  ],
+  "hit": [
+   {
+    "file": "assets/voices/v2/kael/hit_0a.mp3",
+    "text": "Take it!"
+   },
+   {
+    "file": "assets/voices/v2/kael/hit_0b.mp3",
+    "text": "Take it!"
+   },
+   {
+    "file": "assets/voices/v2/kael/hit_1a.mp3",
+    "text": "Again!"
+   },
+   {
+    "file": "assets/voices/v2/kael/hit_1b.mp3",
+    "text": "Again!"
+   },
+   {
+    "file": "assets/voices/v2/kael/hit_2a.mp3",
+    "text": "Move!"
+   },
+   {
+    "file": "assets/voices/v2/kael/hit_2b.mp3",
+    "text": "Move!"
+   }
+  ],
+  "kill": [
+   {
+    "file": "assets/voices/v2/kael/kill_0a.mp3",
+    "text": "One less."
+   },
+   {
+    "file": "assets/voices/v2/kael/kill_0b.mp3",
+    "text": "One less."
+   },
+   {
+    "file": "assets/voices/v2/kael/kill_1a.mp3",
+    "text": "Next!"
+   },
+   {
+    "file": "assets/voices/v2/kael/kill_1b.mp3",
+    "text": "Next!"
+   },
+   {
+    "file": "assets/voices/v2/kael/kill_2a.mp3",
+    "text": "That's for Ziklag!"
+   },
+   {
+    "file": "assets/voices/v2/kael/kill_2b.mp3",
+    "text": "That's for Ziklag!"
+   }
+  ],
+  "hurt": [
+   {
+    "file": "assets/voices/v2/kael/hurt_0a.mp3",
+    "text": "Is that all?"
+   },
+   {
+    "file": "assets/voices/v2/kael/hurt_0b.mp3",
+    "text": "Is that all?"
+   },
+   {
+    "file": "assets/voices/v2/kael/hurt_1a.mp3",
+    "text": "I've had worse."
+   },
+   {
+    "file": "assets/voices/v2/kael/hurt_1b.mp3",
+    "text": "I've had worse."
+   }
+  ],
+  "block": [
+   {
+    "file": "assets/voices/v2/kael/block_0a.mp3",
+    "text": "Not today!"
+   },
+   {
+    "file": "assets/voices/v2/kael/block_0b.mp3",
+    "text": "Not today!"
+   }
+  ],
+  "magic": [
+   {
+    "file": "assets/voices/v2/kael/magic_0a.mp3",
+    "text": "Storm, break them!"
+   },
+   {
+    "file": "assets/voices/v2/kael/magic_0b.mp3",
+    "text": "Storm, break them!"
+   }
+  ],
+  "whirlwind": [
+   {
+    "file": "assets/voices/v2/kael/whirlwind_0a.mp3",
+    "text": "Out of my way!"
+   },
+   {
+    "file": "assets/voices/v2/kael/whirlwind_0b.mp3",
+    "text": "Out of my way!"
+   }
+  ],
+  "boss": [
+   {
+    "file": "assets/voices/v2/kael/boss_0a.mp3",
+    "text": "You burned my home. Now you answer for it."
+   },
+   {
+    "file": "assets/voices/v2/kael/boss_0b.mp3",
+    "text": "You burned my home. Now you answer for it."
+   }
+  ],
+  "ready": [
+   {
+    "file": "assets/voices/v2/kael/ready_0a.mp3",
+    "text": "Ready!"
+   },
+   {
+    "file": "assets/voices/v2/kael/ready_0b.mp3",
+    "text": "Ready!"
+   }
+  ]
+ },
+ "tirza": {
+  "select": [
+   {
+    "file": "assets/voices/v2/tirza/select_0a.mp3",
+    "text": "Ready for victory!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/select_0b.mp3",
+    "text": "Ready for victory!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/select_1a.mp3",
+    "text": "My blade is yours. Say the word."
+   },
+   {
+    "file": "assets/voices/v2/tirza/select_1b.mp3",
+    "text": "My blade is yours. Say the word."
+   },
+   {
+    "file": "assets/voices/v2/tirza/select_2a.mp3",
+    "text": "Let's go bring our people home."
+   },
+   {
+    "file": "assets/voices/v2/tirza/select_2b.mp3",
+    "text": "Let's go bring our people home."
+   }
+  ],
+  "start": [
+   {
+    "file": "assets/voices/v2/tirza/start_0a.mp3",
+    "text": "Quietly, then. One at a time."
+   },
+   {
+    "file": "assets/voices/v2/tirza/start_0b.mp3",
+    "text": "Quietly, then. One at a time."
+   },
+   {
+    "file": "assets/voices/v2/tirza/start_1a.mp3",
+    "text": "They won't see the dawn."
+   },
+   {
+    "file": "assets/voices/v2/tirza/start_1b.mp3",
+    "text": "They won't see the dawn."
+   }
+  ],
+  "hit": [
+   {
+    "file": "assets/voices/v2/tirza/hit_0a.mp3",
+    "text": "Too slow!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/hit_0b.mp3",
+    "text": "Too slow!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/hit_1a.mp3",
+    "text": "There!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/hit_1b.mp3",
+    "text": "There!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/hit_2a.mp3",
+    "text": "Keep up!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/hit_2b.mp3",
+    "text": "Keep up!"
+   }
+  ],
+  "kill": [
+   {
+    "file": "assets/voices/v2/tirza/kill_0a.mp3",
+    "text": "Done."
+   },
+   {
+    "file": "assets/voices/v2/tirza/kill_0b.mp3",
+    "text": "Done."
+   },
+   {
+    "file": "assets/voices/v2/tirza/kill_1a.mp3",
+    "text": "Who's next?"
+   },
+   {
+    "file": "assets/voices/v2/tirza/kill_1b.mp3",
+    "text": "Who's next?"
+   },
+   {
+    "file": "assets/voices/v2/tirza/kill_2a.mp3",
+    "text": "You should have run."
+   },
+   {
+    "file": "assets/voices/v2/tirza/kill_2b.mp3",
+    "text": "You should have run."
+   }
+  ],
+  "hurt": [
+   {
+    "file": "assets/voices/v2/tirza/hurt_0a.mp3",
+    "text": "You'll pay for that."
+   },
+   {
+    "file": "assets/voices/v2/tirza/hurt_0b.mp3",
+    "text": "You'll pay for that."
+   },
+   {
+    "file": "assets/voices/v2/tirza/hurt_1a.mp3",
+    "text": "Lucky."
+   },
+   {
+    "file": "assets/voices/v2/tirza/hurt_1b.mp3",
+    "text": "Lucky."
+   }
+  ],
+  "block": [
+   {
+    "file": "assets/voices/v2/tirza/block_0a.mp3",
+    "text": "Try again!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/block_0b.mp3",
+    "text": "Try again!"
+   }
+  ],
+  "magic": [
+   {
+    "file": "assets/voices/v2/tirza/magic_0a.mp3",
+    "text": "Let the mountain fall!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/magic_0b.mp3",
+    "text": "Let the mountain fall!"
+   }
+  ],
+  "whirlwind": [
+   {
+    "file": "assets/voices/v2/tirza/whirlwind_0a.mp3",
+    "text": "All of you, then!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/whirlwind_0b.mp3",
+    "text": "All of you, then!"
+   }
+  ],
+  "boss": [
+   {
+    "file": "assets/voices/v2/tirza/boss_0a.mp3",
+    "text": "Big man. Big target."
+   },
+   {
+    "file": "assets/voices/v2/tirza/boss_0b.mp3",
+    "text": "Big man. Big target."
+   }
+  ],
+  "ready": [
+   {
+    "file": "assets/voices/v2/tirza/ready_0a.mp3",
+    "text": "Ready!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/ready_0b.mp3",
+    "text": "Ready!"
+   }
+  ]
+ },
+ "boran": {
+  "select": [
+   {
+    "file": "assets/voices/v2/boran/select_0a.mp3",
+    "text": "Your servant awaits your command."
+   },
+   {
+    "file": "assets/voices/v2/boran/select_0b.mp3",
+    "text": "Your servant awaits your command."
+   },
+   {
+    "file": "assets/voices/v2/boran/select_1a.mp3",
+    "text": "Shield up. I am ready."
+   },
+   {
+    "file": "assets/voices/v2/boran/select_1b.mp3",
+    "text": "Shield up. I am ready."
+   },
+   {
+    "file": "assets/voices/v2/boran/select_2a.mp3",
+    "text": "Let's go save our people."
+   },
+   {
+    "file": "assets/voices/v2/boran/select_2b.mp3",
+    "text": "Let's go save our people."
+   }
+  ],
+  "start": [
+   {
+    "file": "assets/voices/v2/boran/start_0a.mp3",
+    "text": "I held that gate thirty years. I will hold this road."
+   },
+   {
+    "file": "assets/voices/v2/boran/start_0b.mp3",
+    "text": "I held that gate thirty years. I will hold this road."
+   },
+   {
+    "file": "assets/voices/v2/boran/start_1a.mp3",
+    "text": "Come on, then. I have not got all day."
+   },
+   {
+    "file": "assets/voices/v2/boran/start_1b.mp3",
+    "text": "Come on, then. I have not got all day."
+   }
+  ],
+  "hit": [
+   {
+    "file": "assets/voices/v2/boran/hit_0a.mp3",
+    "text": "Have that!"
+   },
+   {
+    "file": "assets/voices/v2/boran/hit_0b.mp3",
+    "text": "Have that!"
+   },
+   {
+    "file": "assets/voices/v2/boran/hit_1a.mp3",
+    "text": "And another!"
+   },
+   {
+    "file": "assets/voices/v2/boran/hit_1b.mp3",
+    "text": "And another!"
+   },
+   {
+    "file": "assets/voices/v2/boran/hit_2a.mp3",
+    "text": "Down you go!"
+   },
+   {
+    "file": "assets/voices/v2/boran/hit_2b.mp3",
+    "text": "Down you go!"
+   }
+  ],
+  "kill": [
+   {
+    "file": "assets/voices/v2/boran/kill_0a.mp3",
+    "text": "Rest now."
+   },
+   {
+    "file": "assets/voices/v2/boran/kill_0b.mp3",
+    "text": "Rest now."
+   },
+   {
+    "file": "assets/voices/v2/boran/kill_1a.mp3",
+    "text": "That's one for the gate!"
+   },
+   {
+    "file": "assets/voices/v2/boran/kill_1b.mp3",
+    "text": "That's one for the gate!"
+   },
+   {
+    "file": "assets/voices/v2/boran/kill_2a.mp3",
+    "text": "Next!"
+   },
+   {
+    "file": "assets/voices/v2/boran/kill_2b.mp3",
+    "text": "Next!"
+   }
+  ],
+  "hurt": [
+   {
+    "file": "assets/voices/v2/boran/hurt_0a.mp3",
+    "text": "That woke me up."
+   },
+   {
+    "file": "assets/voices/v2/boran/hurt_0b.mp3",
+    "text": "That woke me up."
+   },
+   {
+    "file": "assets/voices/v2/boran/hurt_1a.mp3",
+    "text": "I am too old for this."
+   },
+   {
+    "file": "assets/voices/v2/boran/hurt_1b.mp3",
+    "text": "I am too old for this."
+   }
+  ],
+  "block": [
+   {
+    "file": "assets/voices/v2/boran/block_0a.mp3",
+    "text": "Solid as the gate!"
+   },
+   {
+    "file": "assets/voices/v2/boran/block_0b.mp3",
+    "text": "Solid as the gate!"
+   }
+  ],
+  "magic": [
+   {
+    "file": "assets/voices/v2/boran/magic_0a.mp3",
+    "text": "Burn, all of you!"
+   },
+   {
+    "file": "assets/voices/v2/boran/magic_0b.mp3",
+    "text": "Burn, all of you!"
+   }
+  ],
+  "whirlwind": [
+   {
+    "file": "assets/voices/v2/boran/whirlwind_0a.mp3",
+    "text": "Make room!"
+   },
+   {
+    "file": "assets/voices/v2/boran/whirlwind_0b.mp3",
+    "text": "Make room!"
+   }
+  ],
+  "boss": [
+   {
+    "file": "assets/voices/v2/boran/boss_0a.mp3",
+    "text": "You. I have been looking for you."
+   },
+   {
+    "file": "assets/voices/v2/boran/boss_0b.mp3",
+    "text": "You. I have been looking for you."
+   }
+  ],
+  "ready": [
+   {
+    "file": "assets/voices/v2/boran/ready_0a.mp3",
+    "text": "Ready!"
+   },
+   {
+    "file": "assets/voices/v2/boran/ready_0b.mp3",
+    "text": "Ready!"
+   }
+  ]
+ },
+ "lyra": {
+  "select": [
+   {
+    "file": "assets/voices/v2/lyra/select_0a.mp3",
+    "text": "Ready for victory!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/select_0b.mp3",
+    "text": "Ready for victory!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/select_1a.mp3",
+    "text": "My bow is strung. Lead the way."
+   },
+   {
+    "file": "assets/voices/v2/lyra/select_1b.mp3",
+    "text": "My bow is strung. Lead the way."
+   },
+   {
+    "file": "assets/voices/v2/lyra/select_2a.mp3",
+    "text": "Let's go save our people."
+   },
+   {
+    "file": "assets/voices/v2/lyra/select_2b.mp3",
+    "text": "Let's go save our people."
+   }
+  ],
+  "start": [
+   {
+    "file": "assets/voices/v2/lyra/start_0a.mp3",
+    "text": "Eyes open. Arrows ready."
+   },
+   {
+    "file": "assets/voices/v2/lyra/start_0b.mp3",
+    "text": "Eyes open. Arrows ready."
+   },
+   {
+    "file": "assets/voices/v2/lyra/start_1a.mp3",
+    "text": "I don't miss."
+   },
+   {
+    "file": "assets/voices/v2/lyra/start_1b.mp3",
+    "text": "I don't miss."
+   }
+  ],
+  "hit": [
+   {
+    "file": "assets/voices/v2/lyra/hit_0a.mp3",
+    "text": "Mark!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/hit_0b.mp3",
+    "text": "Mark!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/hit_1a.mp3",
+    "text": "Right there!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/hit_1b.mp3",
+    "text": "Right there!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/hit_2a.mp3",
+    "text": "Hold still!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/hit_2b.mp3",
+    "text": "Hold still!"
+   }
+  ],
+  "kill": [
+   {
+    "file": "assets/voices/v2/lyra/kill_0a.mp3",
+    "text": "Clean."
+   },
+   {
+    "file": "assets/voices/v2/lyra/kill_0b.mp3",
+    "text": "Clean."
+   },
+   {
+    "file": "assets/voices/v2/lyra/kill_1a.mp3",
+    "text": "Down!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/kill_1b.mp3",
+    "text": "Down!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/kill_2a.mp3",
+    "text": "Next target!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/kill_2b.mp3",
+    "text": "Next target!"
+   }
+  ],
+  "hurt": [
+   {
+    "file": "assets/voices/v2/lyra/hurt_0a.mp3",
+    "text": "Close. Not close enough."
+   },
+   {
+    "file": "assets/voices/v2/lyra/hurt_0b.mp3",
+    "text": "Close. Not close enough."
+   },
+   {
+    "file": "assets/voices/v2/lyra/hurt_1a.mp3",
+    "text": "That one stung."
+   },
+   {
+    "file": "assets/voices/v2/lyra/hurt_1b.mp3",
+    "text": "That one stung."
+   }
+  ],
+  "block": [
+   {
+    "file": "assets/voices/v2/lyra/block_0a.mp3",
+    "text": "Not that easy!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/block_0b.mp3",
+    "text": "Not that easy!"
+   }
+  ],
+  "magic": [
+   {
+    "file": "assets/voices/v2/lyra/magic_0a.mp3",
+    "text": "Winds, take them!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/magic_0b.mp3",
+    "text": "Winds, take them!"
+   }
+  ],
+  "whirlwind": [
+   {
+    "file": "assets/voices/v2/lyra/whirlwind_0a.mp3",
+    "text": "Scatter!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/whirlwind_0b.mp3",
+    "text": "Scatter!"
+   }
+  ],
+  "boss": [
+   {
+    "file": "assets/voices/v2/lyra/boss_0a.mp3",
+    "text": "The bigger they are, the easier the shot."
+   },
+   {
+    "file": "assets/voices/v2/lyra/boss_0b.mp3",
+    "text": "The bigger they are, the easier the shot."
+   }
+  ],
+  "ready": [
+   {
+    "file": "assets/voices/v2/lyra/ready_0a.mp3",
+    "text": "Ready!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/ready_0b.mp3",
+    "text": "Ready!"
+   }
+  ]
+ },
+ "jael": {
+  "select": [
+   {
+    "file": "assets/voices/v2/jael/select_0a.mp3",
+    "text": "Your servant awaits your command."
+   },
+   {
+    "file": "assets/voices/v2/jael/select_0b.mp3",
+    "text": "Your servant awaits your command."
+   },
+   {
+    "file": "assets/voices/v2/jael/select_1a.mp3",
+    "text": "You won't hear me coming."
+   },
+   {
+    "file": "assets/voices/v2/jael/select_1b.mp3",
+    "text": "You won't hear me coming."
+   },
+   {
+    "file": "assets/voices/v2/jael/select_2a.mp3",
+    "text": "Let's go set our people free."
+   },
+   {
+    "file": "assets/voices/v2/jael/select_2b.mp3",
+    "text": "Let's go set our people free."
+   }
+  ],
+  "start": [
+   {
+    "file": "assets/voices/v2/jael/start_0a.mp3",
+    "text": "I have their trail."
+   },
+   {
+    "file": "assets/voices/v2/jael/start_0b.mp3",
+    "text": "I have their trail."
+   },
+   {
+    "file": "assets/voices/v2/jael/start_1a.mp3",
+    "text": "They never look behind them."
+   },
+   {
+    "file": "assets/voices/v2/jael/start_1b.mp3",
+    "text": "They never look behind them."
+   }
+  ],
+  "hit": [
+   {
+    "file": "assets/voices/v2/jael/hit_0a.mp3",
+    "text": "Got you."
+   },
+   {
+    "file": "assets/voices/v2/jael/hit_0b.mp3",
+    "text": "Got you."
+   },
+   {
+    "file": "assets/voices/v2/jael/hit_1a.mp3",
+    "text": "Over here."
+   },
+   {
+    "file": "assets/voices/v2/jael/hit_1b.mp3",
+    "text": "Over here."
+   },
+   {
+    "file": "assets/voices/v2/jael/hit_2a.mp3",
+    "text": "Don't blink."
+   },
+   {
+    "file": "assets/voices/v2/jael/hit_2b.mp3",
+    "text": "Don't blink."
+   }
+  ],
+  "kill": [
+   {
+    "file": "assets/voices/v2/jael/kill_0a.mp3",
+    "text": "Go to sleep."
+   },
+   {
+    "file": "assets/voices/v2/jael/kill_0b.mp3",
+    "text": "Go to sleep."
+   },
+   {
+    "file": "assets/voices/v2/jael/kill_1a.mp3",
+    "text": "Quiet now."
+   },
+   {
+    "file": "assets/voices/v2/jael/kill_1b.mp3",
+    "text": "Quiet now."
+   },
+   {
+    "file": "assets/voices/v2/jael/kill_2a.mp3",
+    "text": "You never heard me."
+   },
+   {
+    "file": "assets/voices/v2/jael/kill_2b.mp3",
+    "text": "You never heard me."
+   }
+  ],
+  "hurt": [
+   {
+    "file": "assets/voices/v2/jael/hurt_0a.mp3",
+    "text": "Still here."
+   },
+   {
+    "file": "assets/voices/v2/jael/hurt_1a.mp3",
+    "text": "That was your chance."
+   },
+   {
+    "file": "assets/voices/v2/jael/hurt_1b.mp3",
+    "text": "That was your chance."
+   }
+  ],
+  "block": [
+   {
+    "file": "assets/voices/v2/jael/block_0a.mp3",
+    "text": "I saw that."
+   }
+  ],
+  "magic": [
+   {
+    "file": "assets/voices/v2/jael/magic_0a.mp3",
+    "text": "Look up."
+   },
+   {
+    "file": "assets/voices/v2/jael/magic_0b.mp3",
+    "text": "Look up."
+   }
+  ],
+  "whirlwind": [
+   {
+    "file": "assets/voices/v2/jael/whirlwind_0a.mp3",
+    "text": "Enough!"
+   },
+   {
+    "file": "assets/voices/v2/jael/whirlwind_0b.mp3",
+    "text": "Enough!"
+   }
+  ],
+  "boss": [
+   {
+    "file": "assets/voices/v2/jael/boss_0a.mp3",
+    "text": "Come closer. Do not be afraid."
+   },
+   {
+    "file": "assets/voices/v2/jael/boss_0b.mp3",
+    "text": "Come closer. Do not be afraid."
+   }
+  ],
+  "ready": [
+   {
+    "file": "assets/voices/v2/jael/ready_0a.mp3",
+    "text": "Ready."
+   },
+   {
+    "file": "assets/voices/v2/jael/ready_0b.mp3",
+    "text": "Ready."
+   }
+  ]
+ },
+ "bosses": {
+  "malchor": {
+   "intro": [
+    {
+     "file": "assets/voices/v2/bosses/malchor/intro_0.mp3",
+     "text": "I burned your city. Now I burn you."
+    }
+   ],
+   "taunt": [
+    {
+     "file": "assets/voices/v2/bosses/malchor/taunt_0.mp3",
+     "text": "Your walls fell faster than you will."
+    },
+    {
+     "file": "assets/voices/v2/bosses/malchor/taunt_1.mp3",
+     "text": "Go home, little soldier. There is no home."
+    },
+    {
+     "file": "assets/voices/v2/bosses/malchor/taunt_2.mp3",
+     "text": "No one is coming for them."
+    }
+   ],
+   "enrage": [
+    {
+     "file": "assets/voices/v2/bosses/malchor/enrage_0.mp3",
+     "text": "Enough! I will leave nothing but ash!"
+    }
+   ],
+   "gloat": [
+    {
+     "file": "assets/voices/v2/bosses/malchor/gloat_0.mp3",
+     "text": "Stay down and burn."
+    }
+   ]
+  },
+  "twin_reaver": {
+   "intro": [
+    {
+     "file": "assets/voices/v2/bosses/twin_reaver/intro_0.mp3",
+     "text": "Two axes for one fool. Turn back."
+    }
+   ],
+   "taunt": [
+    {
+     "file": "assets/voices/v2/bosses/twin_reaver/taunt_0.mp3",
+     "text": "You cannot watch us both."
+    },
+    {
+     "file": "assets/voices/v2/bosses/twin_reaver/taunt_1.mp3",
+     "text": "Your people are already sold."
+    },
+    {
+     "file": "assets/voices/v2/bosses/twin_reaver/taunt_2.mp3",
+     "text": "Lay down your blade and we kill you quickly."
+    }
+   ],
+   "enrage": [
+    {
+     "file": "assets/voices/v2/bosses/twin_reaver/enrage_0.mp3",
+     "text": "Brother! Cut him in half!"
+    }
+   ],
+   "gloat": [
+    {
+     "file": "assets/voices/v2/bosses/twin_reaver/gloat_0.mp3",
+     "text": "He bleeds like all the rest."
+    }
+   ]
+  },
+  "zereth": {
+   "intro": [
+    {
+     "file": "assets/voices/v2/bosses/zereth/intro_0.mp3",
+     "text": "No one crosses my ford. Turn around and live."
+    }
+   ],
+   "taunt": [
+    {
+     "file": "assets/voices/v2/bosses/zereth/taunt_0.mp3",
+     "text": "You are too late, and too few."
+    },
+    {
+     "file": "assets/voices/v2/bosses/zereth/taunt_1.mp3",
+     "text": "Your arm is tired. I can see it."
+    },
+    {
+     "file": "assets/voices/v2/bosses/zereth/taunt_2.mp3",
+     "text": "The river will carry what is left of you."
+    }
+   ],
+   "enrage": [
+    {
+     "file": "assets/voices/v2/bosses/zereth/enrage_0.mp3",
+     "text": "You will not pass! Not while I breathe!"
+    }
+   ],
+   "gloat": [
+    {
+     "file": "assets/voices/v2/bosses/zereth/gloat_0.mp3",
+     "text": "Kneel. It is easier."
+    }
+   ]
+  },
+  "grave_king": {
+   "intro": [
+    {
+     "file": "assets/voices/v2/bosses/grave_king/intro_0.mp3",
+     "text": "The living do not belong here. Lie down among my dead."
+    }
+   ],
+   "taunt": [
+    {
+     "file": "assets/voices/v2/bosses/grave_king/taunt_0.mp3",
+     "text": "Your hope is a small, dying thing."
+    },
+    {
+     "file": "assets/voices/v2/bosses/grave_king/taunt_1.mp3",
+     "text": "Every king before you is dust at my feet."
+    },
+    {
+     "file": "assets/voices/v2/bosses/grave_king/taunt_2.mp3",
+     "text": "I can hear your heart failing."
+    }
+   ],
+   "enrage": [
+    {
+     "file": "assets/voices/v2/bosses/grave_king/enrage_0.mp3",
+     "text": "Rise, my storm! Bury this one!"
+    }
+   ],
+   "gloat": [
+    {
+     "file": "assets/voices/v2/bosses/grave_king/gloat_0.mp3",
+     "text": "There is room in the grave for you."
+    }
+   ]
+  },
+  "overseer": {
+   "intro": [
+    {
+     "file": "assets/voices/v2/bosses/overseer/intro_0.mp3",
+     "text": "Another slave walks into my camp. Chain this one."
+    }
+   ],
+   "taunt": [
+    {
+     "file": "assets/voices/v2/bosses/overseer/taunt_0.mp3",
+     "text": "Your family is counted and sold."
+    },
+    {
+     "file": "assets/voices/v2/bosses/overseer/taunt_1.mp3",
+     "text": "You fight for people who have forgotten your name."
+    },
+    {
+     "file": "assets/voices/v2/bosses/overseer/taunt_2.mp3",
+     "text": "Drop the sword. I pay well for strong backs."
+    }
+   ],
+   "enrage": [
+    {
+     "file": "assets/voices/v2/bosses/overseer/enrage_0.mp3",
+     "text": "I will break you myself!"
+    }
+   ],
+   "gloat": [
+    {
+     "file": "assets/voices/v2/bosses/overseer/gloat_0.mp3",
+     "text": "On your knees, where you belong."
+    }
+   ]
+  },
+  "hadrak": {
+   "intro": [
+    {
+     "file": "assets/voices/v2/bosses/hadrak/intro_0.mp3",
+     "text": "So this is the best Ziklag has left. Pathetic."
+    }
+   ],
+   "taunt": [
+    {
+     "file": "assets/voices/v2/bosses/hadrak/taunt_0.mp3",
+     "text": "You crossed a desert to die at my feet."
+    },
+    {
+     "file": "assets/voices/v2/bosses/hadrak/taunt_1.mp3",
+     "text": "I took everything you love, and you could not stop me."
+    },
+    {
+     "file": "assets/voices/v2/bosses/hadrak/taunt_2.mp3",
+     "text": "There is no rescue. There never was."
+    }
+   ],
+   "enrage": [
+    {
+     "file": "assets/voices/v2/bosses/hadrak/enrage_0.mp3",
+     "text": "I am the Ravager! I do not fall!"
+    }
+   ],
+   "gloat": [
+    {
+     "file": "assets/voices/v2/bosses/hadrak/gloat_0.mp3",
+     "text": "Crawl back to your ashes."
+    }
+   ]
+  }
+ }
+}
