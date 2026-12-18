@@ -1,0 +1,18 @@
+{
+  "name": "battle-axe-windows",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Windows build of Battle Axe 3D: the web game in a window of its own",
+  "scripts": {
+    "www": "node tools/build-www.mjs",
+    "icon": "node tools/build-icon.mjs",
+    "start": "node tools/build-www.mjs && electron app --windowed",
+    "app": "node tools/build-app.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "45.8.1",
+    "sharp": "^0.35.6"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "battle-axe",
+  "productName": "Battle Axe",
+  "version": "0.1.1",
+  "description": "Battle Axe 3D: Rescue of Ziklag",
+  "private": true,
+  "main": "main.cjs"
+}
