@@ -68,6 +68,14 @@
    {
     "file": "assets/voices/v2/kael/hit_2b.mp3",
     "text": "Move!"
+   },
+   {
+    "file": "assets/voices/v2/kael/hit_3a.mp3",
+    "text": "Aaargh! Take that!"
+   },
+   {
+    "file": "assets/voices/v2/kael/hit_3b.mp3",
+    "text": "Aaargh! Take that!"
    }
   ],
   "kill": [
@@ -94,6 +102,14 @@
    {
     "file": "assets/voices/v2/kael/kill_2b.mp3",
     "text": "That's for Ziklag!"
+   },
+   {
+    "file": "assets/voices/v2/kael/kill_3a.mp3",
+    "text": "Stay down!"
+   },
+   {
+    "file": "assets/voices/v2/kael/kill_3b.mp3",
+    "text": "Stay down!"
    }
   ],
   "hurt": [
@@ -112,6 +128,22 @@
    {
     "file": "assets/voices/v2/kael/hurt_1b.mp3",
     "text": "I've had worse."
+   },
+   {
+    "file": "assets/voices/v2/kael/hurt_2a.mp3",
+    "text": "Do you have any idea what I'm made of?"
+   },
+   {
+    "file": "assets/voices/v2/kael/hurt_2b.mp3",
+    "text": "Do you have any idea what I'm made of?"
+   },
+   {
+    "file": "assets/voices/v2/kael/hurt_3a.mp3",
+    "text": "Give our people back!"
+   },
+   {
+    "file": "assets/voices/v2/kael/hurt_3b.mp3",
+    "text": "Give our people back!"
    }
   ],
   "block": [
@@ -162,6 +194,42 @@
    {
     "file": "assets/voices/v2/kael/ready_0b.mp3",
     "text": "Ready!"
+   }
+  ],
+  "wagon": [
+   {
+    "file": "assets/voices/v2/kael/wagon_0a.mp3",
+    "text": "I need to free the captives!"
+   },
+   {
+    "file": "assets/voices/v2/kael/wagon_0b.mp3",
+    "text": "I need to free the captives!"
+   },
+   {
+    "file": "assets/voices/v2/kael/wagon_1a.mp3",
+    "text": "We need to set the captives free!"
+   },
+   {
+    "file": "assets/voices/v2/kael/wagon_1b.mp3",
+    "text": "We need to set the captives free!"
+   },
+   {
+    "file": "assets/voices/v2/kael/wagon_2a.mp3",
+    "text": "I must not let them get away!"
+   },
+   {
+    "file": "assets/voices/v2/kael/wagon_2b.mp3",
+    "text": "I must not let them get away!"
+   }
+  ],
+  "freed": [
+   {
+    "file": "assets/voices/v2/kael/freed_0a.mp3",
+    "text": "You are free now, run!"
+   },
+   {
+    "file": "assets/voices/v2/kael/freed_0b.mp3",
+    "text": "You are free now, run!"
    }
   ]
  },
@@ -329,6 +397,42 @@
     "file": "assets/voices/v2/tirza/ready_0b.mp3",
     "text": "Ready!"
    }
+  ],
+  "wagon": [
+   {
+    "file": "assets/voices/v2/tirza/wagon_0a.mp3",
+    "text": "I need to free the captives!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/wagon_0b.mp3",
+    "text": "I need to free the captives!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/wagon_1a.mp3",
+    "text": "We need to set the captives free!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/wagon_1b.mp3",
+    "text": "We need to set the captives free!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/wagon_2a.mp3",
+    "text": "I must not let them get away!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/wagon_2b.mp3",
+    "text": "I must not let them get away!"
+   }
+  ],
+  "freed": [
+   {
+    "file": "assets/voices/v2/tirza/freed_0a.mp3",
+    "text": "You are free now, run!"
+   },
+   {
+    "file": "assets/voices/v2/tirza/freed_0b.mp3",
+    "text": "You are free now, run!"
+   }
   ]
  },
  "boran": {
@@ -494,6 +598,42 @@
    {
     "file": "assets/voices/v2/boran/ready_0b.mp3",
     "text": "Ready!"
+   }
+  ],
+  "wagon": [
+   {
+    "file": "assets/voices/v2/boran/wagon_0a.mp3",
+    "text": "I need to free the captives!"
+   },
+   {
+    "file": "assets/voices/v2/boran/wagon_0b.mp3",
+    "text": "I need to free the captives!"
+   },
+   {
+    "file": "assets/voices/v2/boran/wagon_1a.mp3",
+    "text": "We need to set the captives free!"
+   },
+   {
+    "file": "assets/voices/v2/boran/wagon_1b.mp3",
+    "text": "We need to set the captives free!"
+   },
+   {
+    "file": "assets/voices/v2/boran/wagon_2a.mp3",
+    "text": "I must not let them get away!"
+   },
+   {
+    "file": "assets/voices/v2/boran/wagon_2b.mp3",
+    "text": "I must not let them get away!"
+   }
+  ],
+  "freed": [
+   {
+    "file": "assets/voices/v2/boran/freed_0a.mp3",
+    "text": "You are free now, run!"
+   },
+   {
+    "file": "assets/voices/v2/boran/freed_0b.mp3",
+    "text": "You are free now, run!"
    }
   ]
  },
@@ -661,6 +801,42 @@
     "file": "assets/voices/v2/lyra/ready_0b.mp3",
     "text": "Ready!"
    }
+  ],
+  "wagon": [
+   {
+    "file": "assets/voices/v2/lyra/wagon_0a.mp3",
+    "text": "I need to free the captives!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/wagon_0b.mp3",
+    "text": "I need to free the captives!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/wagon_1a.mp3",
+    "text": "We need to set the captives free!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/wagon_1b.mp3",
+    "text": "We need to set the captives free!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/wagon_2a.mp3",
+    "text": "I must not let them get away!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/wagon_2b.mp3",
+    "text": "I must not let them get away!"
+   }
+  ],
+  "freed": [
+   {
+    "file": "assets/voices/v2/lyra/freed_0a.mp3",
+    "text": "You are free now, run!"
+   },
+   {
+    "file": "assets/voices/v2/lyra/freed_0b.mp3",
+    "text": "You are free now, run!"
+   }
   ]
  },
  "jael": {
@@ -818,6 +994,42 @@
    {
     "file": "assets/voices/v2/jael/ready_0b.mp3",
     "text": "Ready."
+   }
+  ],
+  "wagon": [
+   {
+    "file": "assets/voices/v2/jael/wagon_0a.mp3",
+    "text": "I need to free the captives."
+   },
+   {
+    "file": "assets/voices/v2/jael/wagon_0b.mp3",
+    "text": "I need to free the captives."
+   },
+   {
+    "file": "assets/voices/v2/jael/wagon_1a.mp3",
+    "text": "We need to set the captives free."
+   },
+   {
+    "file": "assets/voices/v2/jael/wagon_1b.mp3",
+    "text": "We need to set the captives free."
+   },
+   {
+    "file": "assets/voices/v2/jael/wagon_2a.mp3",
+    "text": "I must not let them get away."
+   },
+   {
+    "file": "assets/voices/v2/jael/wagon_2b.mp3",
+    "text": "I must not let them get away."
+   }
+  ],
+  "freed": [
+   {
+    "file": "assets/voices/v2/jael/freed_0a.mp3",
+    "text": "You are free now. Run."
+   },
+   {
+    "file": "assets/voices/v2/jael/freed_0b.mp3",
+    "text": "You are free now. Run."
    }
   ]
  },

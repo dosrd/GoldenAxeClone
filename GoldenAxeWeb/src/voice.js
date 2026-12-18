@@ -9,6 +9,10 @@
  * hero stays quiet until it has finished, so the two never talk over each other.
  * The narrator and the opening film speak there as well: see `tell`.
  */
+
+/** Moments a hero meets only with words of his own: one with nothing recorded for them stays quiet, rather than give a battle cry. */
+const OWN_WORDS_ONLY = new Set(['select', 'wagon', 'freed']);
+
 export class HeroVoiceEngine {
     constructor(onSubtitle) {
         this.onSubtitle = onSubtitle;
@@ -181,13 +185,34 @@ export class HeroVoiceEngine {
      * Speak a line for a combat event, if the hero has something to say.
      * @param {object} heroDef the hero (its `id` selects the voice bank)
      * @param {string} event select | start | hit | kill | hurt | block | magic | whirlwind | boss | ready
+     *   | wagon (a slave wagon's fight begins) | freed (its people come out)
      * @param {object} [o]
      * @param {boolean} [o.interrupt] speak now, over whatever hero line is playing and however recent the last one
      *   was: for the title screen, where each newly picked hero answers at once
+     * @param {boolean} [o.insist] a line that has to be heard: it waits for the hero to finish the line he is speaking,
+     *   instead of cutting him off or being lost, and then goes however recent that line was
      */
-    trigger(heroDef, event, { combo = 0, priority = false, interrupt = false } = {}) {
+    trigger(heroDef, event, { combo = 0, priority = false, interrupt = false, insist = false } = {}) {
         if (!this.enabled || !heroDef || !this.manifest) return;
         if (this.bossSpeaking()) return;
+
+        const bank = this.manifest[heroDef.id];
+        if (!bank) return;
+        let pool = bank[event] || (OWN_WORDS_ONLY.has(event) ? [] : bank.hit) || [];
+        if (event === 'hit' && combo >= 5 && bank.kill) pool = [...pool, ...bank.kill];
+        if (!pool.length) return;
+
+        if (insist && !interrupt) {
+            if (this.heroSpeaking()) {
+                const asked = performance.now();
+                // Late is still worth saying; much later it no longer fits what is happening.
+                this.activeAudio.addEventListener('ended', () => {
+                    if (performance.now() - asked < 6000) this.trigger(heroDef, event, { combo, priority, interrupt: true });
+                }, { once: true });
+                return;
+            }
+            interrupt = true;
+        }
 
         const now = performance.now();
         const minGap = priority ? 2100 : 4100;
@@ -202,13 +227,6 @@ export class HeroVoiceEngine {
 
         // Ordinary hits only draw a remark now and then.
         if (!priority && event === 'hit' && combo < 3 && Math.random() > 0.42) return;
-
-        const bank = this.manifest[heroDef.id];
-        if (!bank) return;
-        // a hero with no line for being picked says nothing, not a battle cry
-        let pool = bank[event] || (event === 'select' ? [] : bank.hit) || [];
-        if (event === 'hit' && combo >= 5 && bank.kill) pool = [...pool, ...bank.kill];
-        if (!pool.length) return;
 
         const fresh = pool.filter((item) => !this.recentTexts.includes(item.text));
         // a short pool (the three lines for being picked) runs out of fresh lines: still never the same one twice running

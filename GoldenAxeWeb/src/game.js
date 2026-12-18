@@ -1246,6 +1246,7 @@ class Game {
             car.start();
             this.hud.banner('Slave wagon', { kicker: `${car.count} people inside`, style: 'road danger', dur: 1.8 });
             this.hintOnce('wagon', 'Break the lock on the door before the wagon gets away', 6);
+            this.voice.trigger(this.hero, 'wagon', { priority: true, insist: true });
         }
 
         const maxBirds = stage.skyBirds || 0;
@@ -1411,6 +1412,11 @@ class Game {
     onCaptiveOut(car, pos) {
         this.pop(v3(pos.x, 0, pos.z + 0.8), '+1 free', 'note', 2.9);
         this.sound.at(this.panAt(pos.x)).playUi(880);
+        // The hero sends them on their way as the first of them steps down, not into the crash of the door.
+        if (this.cheeredCar !== car) {
+            this.cheeredCar = car;
+            this.voice.trigger(this.hero, 'freed', { priority: true, insist: true });
+        }
     }
 
     /**
