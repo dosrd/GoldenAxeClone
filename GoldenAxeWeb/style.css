@@ -689,6 +689,10 @@ kbd {
 .card-actions-row { flex-direction: row; justify-content: center; }
 .settings { display: flex; flex-direction: column; gap: 16px; padding-top: 20px; border-top: 1px solid var(--line); }
 .controls { padding-top: 20px; border-top: 1px solid var(--line); }
+/* .field-note has a min-height, so a tall card would squeeze this to one line; flex: none keeps its own height */
+.privacy { flex: none; padding-top: 16px; border-top: 1px solid var(--line); line-height: 1.5; }
+.privacy a { color: var(--gold); overflow-wrap: anywhere; }
+html.touch .privacy a { display: inline-block; padding: 10px 0; }   /* tall enough for a thumb */
 .keys { margin: 10px 0 0; display: grid; gap: 7px; }
 .keys > div { display: grid; grid-template-columns: 150px 1fr; gap: 14px; align-items: baseline; }
 .keys dt { color: var(--text-dim); font-size: 12px; }

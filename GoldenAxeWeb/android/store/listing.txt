@@ -1,0 +1,68 @@
+BATTLE AXE: RESCUE OF ZIKLAG
+Texts for the Google Play store listing. Paste each part into the field of the same name in the Play Console.
+The pictures are beside this file. Limits: app name 30 characters, short description 80, full description 4,000.
+
+
+=== APP NAME ===
+
+Battle Axe: Rescue of Ziklag
+
+
+=== SHORT DESCRIPTION ===
+
+Chase the raiders across the desert and free your people. A 3D beat 'em up.
+
+
+=== FULL DESCRIPTION ===
+
+Ziklag is burning.
+
+While David and his men were away, raiders burned the town and carried off everyone in it to sell as slaves. Now you go after them: nine chapters of sword, axe and bow, from the ashes of Ziklag to the Warlord's last stand.
+
+The story is the one told in 1 Samuel 30. It opens with a painted film, the champions speak, and each night between chapters there is a vigil with a verse of Scripture.
+
+Free the captives
+Every chapter has slave wagons on the road. Clear the guards, then break the lock before the wagon gets away. Free everyone and you earn a life. Free too few and you lose one.
+
+Five champions
+• David Ironvow, with a two-handed greatsword
+• Deborah Dawnblade, with a fast blade and light armour
+• Adino Gatewarden, in plate armour with a twin-bladed war axe
+• Ruth Flamebow, with a longbow and a short sword for close work
+• Jael Thornshade, with a dark bow and a short blade
+Each has a Grace, a power that throws every enemy in sight to the ground. You choose who takes over if your champion falls.
+
+A fight with some depth to it
+Chain four strikes into a whirlwind. Kick or knee to break a guard. Block at the right moment to parry. Dash through danger, leap and dive, and sweep all around you when you are surrounded.
+
+Made for thumbs
+Move with your left thumb. Attack sits under your right, with Jump, Block and Grace around it, and one more button opens the rest of your moves.
+
+Mighty men
+The raiders' captains are no easy kill. They call for help, burn the ground you stand on and can rise again on a follower's life.
+
+Make your lives last
+Health comes back with each chapter. Lives do not. The little thieves who dart through a fight carry health and Grace, and in every chapter one of them hides an extra life.
+
+Three difficulties
+Story, Normal and Hard. Your progress is saved at the start of every chapter.
+
+No ads, no purchases, nothing collected
+The whole game is in the download. It plays without a connection, shows no advertising, sells nothing and collects no personal information.
+
+Scripture quotations are from the King James Version.
+
+
+=== RELEASE NOTES (first version) ===
+
+The first release: all nine chapters and all five champions.
+
+
+=== OTHER FIELDS ===
+
+App or game: Game
+Category: Action
+Free or paid: Free
+Privacy policy: https://dosrd.github.io/rescue-of-ziklag/privacy.html
+Contains ads: No
+In-app purchases: None
