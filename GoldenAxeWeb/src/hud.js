@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TOUCH } from './platform.js';
 
 /**
  * Everything drawn in the DOM: menus, the in-game HUD, world-anchored health
@@ -12,7 +13,7 @@ const $ = (id) => document.getElementById(id);
 const tmpV = new THREE.Vector3();
 
 const STAT_LABELS = [['might', 'Might'], ['speed', 'Speed'], ['reach', 'Reach'], ['guard', 'Guard']];
-const QUALITY_OPTIONS = [['auto', 'Auto'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']];
+const QUALITY_OPTIONS = [['auto', 'Auto'], ...(TOUCH ? [['mobile', 'Mobile']] : []), ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']];
 const PIPS_MOST = 6;             // lives shown one by one; more than this are counted
 
 export class Hud {
@@ -107,7 +108,7 @@ export class Hud {
             const b = document.createElement('button');
             b.type = 'button';
             b.className = 'hero-tag';
-            b.textContent = h.name;
+            b.textContent = TOUCH ? h.name.split(' ')[0] : h.name;      // a phone has no room for five full names
             b.addEventListener('click', () => onHero(i));
             this.el.heroTags.appendChild(b);
             return b;

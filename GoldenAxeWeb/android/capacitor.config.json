@@ -1,0 +1,13 @@
+{
+  "appId": "com.battleaxe.ziklag",
+  "appName": "Battle Axe",
+  "webDir": "www",
+  "backgroundColor": "#0a0806",
+  "android": {
+    "path": "native",
+    "minWebViewVersion": 111
+  },
+  "plugins": {
+    "SystemBars": { "insetsHandling": "disable", "hidden": true }
+  }
+}

@@ -1,3 +1,5 @@
+import { TOUCH } from './platform.js';
+
 /**
  * Sound engine.
  *
@@ -68,7 +70,8 @@ export class SoundEngine {
                 this.applyBgm();
             }
         }
-        if (this.ctx && this.ctx.state === 'suspended') {
+        // Put away on a phone, the game stays silent (see touch.js).
+        if (this.ctx && this.ctx.state === 'suspended' && !(TOUCH && document.hidden)) {
             this.ctx.resume().catch(() => {});
         }
     }

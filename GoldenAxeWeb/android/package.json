@@ -1,0 +1,25 @@
+{
+  "name": "battle-axe-android",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Android build of Battle Axe 3D: lighter assets and the native wrapper around the web game",
+  "scripts": {
+    "assets": "node tools/build-assets.mjs",
+    "www": "node tools/build-www.mjs",
+    "icon": "node tools/build-icon.mjs",
+    "app": "node tools/build-app.mjs"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.7.1",
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "meshoptimizer": "^1.3.0",
+    "sharp": "^0.35.6"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.7.1",
+    "@capacitor/core": "^8.7.1"
+  }
+}

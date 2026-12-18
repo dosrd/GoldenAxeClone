@@ -323,6 +323,7 @@ export class Lesson {
         this.on = false;
         const { g, el } = this;
         delete g.director.think;
+        if (g.touch) g.touch.teach([]);
         g.heroIdx = this.kept.heroIdx;
         g.waveActive = g.spawningWave = false;
         g.keys.clear();
@@ -428,7 +429,8 @@ export class Lesson {
             el.keys.appendChild(cap);
         }
         el.name.textContent = step.name;
-        el.note.textContent = step.note;
+        el.note.textContent = g.touch ? g.touch.note(step) : step.note;
+        if (g.touch) g.touch.teach(step.arrows ? ['ArrowRight'] : step.keys.flatMap((k) => (Array.isArray(k) ? k[0] : [])));
         el.card.classList.remove('done', 'shown');
         void el.card.offsetWidth;                // the card comes in afresh
         el.card.classList.add('shown');
@@ -566,6 +568,7 @@ export class Lesson {
     complete(got = true) {
         const { el, g } = this;
         this.stopShowingSoon();
+        if (g.touch) g.touch.teach([]);
         const pip = el.pips.children[this.at];
         if (pip) pip.className = got ? 'on' : '';
         if (got) {

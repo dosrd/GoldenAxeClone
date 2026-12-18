@@ -1363,3 +1363,193 @@ kbd {
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------- in the hands (see src/touch.js) ---------- */
+/* Everything here is only for a phone or a tablet: without the class the page is as it was. */
+html.touch {
+    --safe-l: env(safe-area-inset-left, 0px);
+    --safe-r: env(safe-area-inset-right, 0px);
+    --safe-b: env(safe-area-inset-bottom, 0px);
+    touch-action: none;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+}
+.touch body { -webkit-user-select: none; }
+.touch kbd { display: none; }
+.touch :is(.card, .scores-window) { touch-action: pan-y; overscroll-behavior: contain; }
+.touch .icon-btn { width: 44px; height: 40px; }
+.touch .seg button { min-height: 38px; }
+.touch .select { min-height: 38px; }
+.touch .slider input { height: 34px; }
+.touch .toggle { min-height: 34px; }
+/* The way out of the settings stays in reach however far down they are read. */
+.touch #btn-pause-close { position: sticky; top: 0; z-index: 1; order: -1; align-self: flex-end; min-height: 40px; margin-bottom: -54px; background: var(--panel-solid); }
+
+.pad { position: fixed; inset: 0; z-index: 12; pointer-events: none; }
+.pad-left, .pad-right { position: absolute; top: 88px; bottom: 0; pointer-events: auto; touch-action: none; }
+.pad-left { left: 0; width: 44%; }
+.pad-right { right: 0; width: 56%; }
+.pad-stick {
+    position: absolute;
+    left: calc(96px + var(--safe-l));
+    top: calc(100% - 92px - var(--safe-b));
+    width: 100px;
+    height: 100px;
+    margin: -50px 0 0 -50px;
+    border: 2px solid rgba(239, 231, 214, 0.3);
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(10, 8, 6, 0.4), rgba(10, 8, 6, 0.16));
+    opacity: 0.6;
+    pointer-events: none;
+}
+.pad-stick.held { opacity: 1; border-color: rgba(239, 231, 214, 0.5); }
+.pad-stick.run { border-color: var(--gold); box-shadow: 0 0 18px rgba(230, 189, 114, 0.5); }
+.pad-knob {
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: 46px;
+    height: 46px;
+    margin: -23px 0 0 -23px;
+    border: 1px solid rgba(255, 243, 214, 0.65);
+    border-radius: 50%;
+    background: rgba(230, 189, 114, 0.34);
+}
+.pad-btn {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    width: calc(var(--r) * 2);
+    height: calc(var(--r) * 2);
+    border: 1px solid rgba(239, 231, 214, 0.42);
+    border-radius: 50%;
+    background: rgba(12, 10, 8, 0.46);
+    color: #fff3d6;
+    font: 600 11px/1 var(--ui);
+    letter-spacing: 0.03em;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    touch-action: none;
+}
+/* A finger is wider than what it aims at, and Attack is aimed at most of all. */
+.pad-btn::before { content: ""; position: absolute; inset: -3px; border-radius: 50%; }
+.pad-attack::before { inset: -7px; }
+.pad-btn.hidden { display: none; }
+.pad-attack { border-color: rgba(230, 189, 114, 0.75); background: rgba(74, 46, 16, 0.55); font-size: 14px; }
+.pad-btn.down { background: rgba(230, 189, 114, 0.72); border-color: #ffe9b4; color: #1a1208; text-shadow: none; transform: scale(0.94); }
+.pad-grace:not(.ready) { opacity: 0.45; }
+.pad-grace.ready { border-color: var(--valor); color: var(--valor); box-shadow: 0 0 16px rgba(242, 197, 92, 0.6); }
+.pad-bow.away { border-color: var(--accent); color: var(--accent); }
+/* Fight splits: the moves come out of it, and the other ends of the cross make way. */
+.pad-arm, .pad-move { transition: opacity 0.12s, transform 0.14s var(--ease); }
+.pad-right:not(.open) .pad-move { opacity: 0; pointer-events: none; transform: translate(var(--dx), var(--dy)) scale(0.4); }
+.pad-right.open .pad-move { opacity: 1; pointer-events: auto; transform: none; }
+.pad-right.open .pad-move.aim { border-color: #ffe9b4; background: rgba(230, 189, 114, 0.72); color: #1a1208; text-shadow: none; transform: scale(1.14); }
+.pad-right.open .pad-move.down { transform: scale(0.94); }
+.pad-right.open .pad-arm { opacity: 0; pointer-events: none; transform: scale(0.6); }
+.pad-fight { border-color: rgba(230, 189, 114, 0.6); }
+.pad-right.open .pad-fight { animation: none; }
+.pad .taught { border-color: #ffe9b4; opacity: 1; animation: pad-taught 0.75s ease-in-out infinite alternate; }
+@keyframes pad-taught { from { box-shadow: 0 0 0 2px rgba(255, 223, 142, 0.25); } to { box-shadow: 0 0 0 7px rgba(255, 223, 142, 0.55), 0 0 26px rgba(242, 197, 92, 0.8); } }
+.touch .combo { right: 250px; top: 30%; }
+.touch .advance { right: calc(28px + var(--safe-r)); top: min(30%, calc(100% - 258px - var(--safe-b))); }
+.touch .wagon-off.back { right: auto; left: calc(28px + var(--safe-l)); }
+
+.pad-turn { position: fixed; inset: 0; z-index: 60; display: none; place-items: center; padding: 40px; background: #0b0a09; text-align: center; font: 400 22px/1.4 var(--display); color: var(--gold); }
+@media (orientation: portrait) and (max-width: 600px) { .pad-turn { display: grid; } }
+
+/* The practice: the button itself is lit up, so its key need not be drawn. */
+.touch .lesson-keys { display: none; }
+.touch .practice { left: 24%; right: 34%; }
+.touch .lesson-card { padding: 8px 26px; min-height: 64px; }
+.touch .lesson-what { align-items: center; min-width: 0; text-align: center; }
+
+/* A phone on its side: wide, and no higher than a hand. */
+@media (max-height: 520px) {
+    .touch .title-head { padding: 12px calc(20px + var(--safe-r)) 30px calc(20px + var(--safe-l)); }
+    .touch .title-head .btn { padding: 0.75em 1.1em; font-size: 11px; }
+    .touch .logo-small { font-size: 23px; }
+    .touch .hero-tag { padding: 4px 8px 5px; font-size: 13px; }
+    .touch .dock { grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); gap: 22px; padding: 44px calc(20px + var(--safe-r)) calc(12px + var(--safe-b)) calc(20px + var(--safe-l)); }
+    .touch .dock-stats { display: none; }
+    .touch .dock-name { margin: 2px 0 4px; font-size: 21px; letter-spacing: 0.08em; white-space: nowrap; }
+    .touch .dock-blurb { font-size: 12px; line-height: 1.35; }
+    .touch .dock-quote { position: absolute; top: 47px; margin: 0; font-size: 16px; }
+    .touch .dock-hero:has(.dock-quote.on) .dock-blurb { visibility: hidden; }
+    .touch .dock-hero { position: relative; }
+    .touch .dock-setup { display: grid; grid-template-columns: 1.1fr 1fr; grid-auto-rows: minmax(44px, auto); gap: 8px 12px; align-items: stretch; }
+    .touch .dock-setup .field { grid-column: 1; gap: 0; }
+    .touch .dock-setup :is(.label, .field-note) { display: none; }
+    .touch .dock-setup :is(.seg, .select) { height: 44px; }
+    .touch .dock-setup .select { width: 100%; }
+    .touch .dock-setup .continue { grid-column: 2; grid-row: 1; }
+    .touch .dock-setup .btn-primary { height: 44px; padding: 0 0.8em; font-size: 11px; letter-spacing: 0.1em; }
+    .touch #btn-begin { grid-column: 2; grid-row: 1 / span 2; height: auto; }
+    .touch .continue:not(.hidden) ~ #btn-begin { grid-row: 2; height: 44px; }
+
+    .touch .hud-top { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; padding: 10px calc(16px + var(--safe-r)) 26px calc(22px + var(--safe-l)); }
+    .touch .sigil { width: 34px; height: 34px; }
+    .touch .sigil span { font-size: 17px; }
+    .touch .plate { gap: 12px; }
+    .touch .plate-body { width: 100%; min-width: 0; max-width: 230px; }
+    .touch .plate-name { font-size: 12px; letter-spacing: 0.1em; white-space: nowrap; }
+    .touch .bar { margin: 4px 0; }
+    .touch .bar-valor { margin: 1px 0; }
+    .touch .art-chip { font-size: 9px; letter-spacing: 0.1em; }
+    .touch .arrow-chip { margin-top: 3px; }
+    .touch :is(.boss, .wagon) { grid-column: 2; grid-row: 1; }
+    .touch .boss-name { font-size: 15px; letter-spacing: 0.16em; }
+    .touch .wagon-name { font-size: 13px; }
+    .touch .boss-epithet { font-size: 9px; letter-spacing: 0.1em; }
+    .touch .boss-frame { margin: 4px 6px; }
+    .touch .bar-boss { height: 10px; }
+    .touch .wagon-way { margin-top: 1px; }
+    .touch .wagon-clock { font-size: 21px; }
+    .touch .wagon-foot { margin-top: 2px; gap: 8px; }
+    .touch :is(.wagon-status, .wagon-where, .boss-status) { font-size: 9px; letter-spacing: 0.08em; }
+    .touch .status { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; align-items: center; grid-column: 3; }
+    .touch .status-chapter .label { font-size: 9px; }
+    .touch .status-title { font-size: 12px; letter-spacing: 0.08em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .touch .status-row { display: contents; }
+    .touch .status-row .stat { grid-row: 2; grid-column: 1; justify-self: end; gap: 6px; margin-top: 3px; }
+    .touch .status-row .stat:first-child { display: none; }          /* the score is told at the end of the chapter */
+    .touch .status-row .icon-btn { grid-row: 1 / span 2; grid-column: 2; }
+    .touch #hud .objective { top: 92px; padding: 5px 14px; font-size: 11.5px; white-space: nowrap; }
+    .touch #hud .banner.small, .touch #hud .banner.road { top: 112px; }
+    .touch .subtitle { bottom: calc(14px + var(--safe-b)); max-width: 40vw; padding: 4px 14px; font-size: 15px; }
+    .touch .subtitle.boss-line { padding: 5px 16px 6px; font-size: 16px; }
+    .touch .tally { top: 50%; padding: 10px 24px 12px; gap: 7px; }
+    .touch .tally-count { font-size: 19px; }
+    .touch .tally .souls i { width: 8px; height: 16px; }
+
+    .touch .dialog { padding: 50px calc(24px + var(--safe-r)) calc(16px + var(--safe-b)) calc(24px + var(--safe-l)); }
+    .touch .dialog-text { font-size: 18px; }
+    .touch .chapter-title { margin: 6px 0 10px; font-size: 32px; }
+    .touch .chapter-text { font-size: 14.5px; line-height: 1.45; }
+    .touch .chapter-note { margin-top: 10px; gap: 3px; font-size: 12.5px; }
+    .touch .chapter-inner .progress { margin: 12px auto 6px; }
+    .touch .chapter-inner .btn { margin-top: 4px; }
+    .touch .chapter-saved { margin-top: 8px; }
+    .touch .card { width: min(720px, 90vw); max-height: 94vh; padding: 18px 24px; gap: 14px; }
+    .touch .card-title { font-size: 21px; }
+    .touch #pause-actions { flex-direction: row; }
+    .touch #pause-actions .btn { flex: 1; min-height: 44px; padding: 0.6em 0.5em; font-size: 11px; letter-spacing: 0.08em; }
+    .touch .card-end { gap: 8px; }
+    .touch .end-grid { gap: 20px; padding: 10px 0; }
+    .touch .rating { width: 64px; height: 64px; font-size: 38px; }
+    .touch .end-stats { gap: 5px 22px; }
+    /* The last card in one piece: its buttons are what it is there for. */
+    .touch .card-end { max-height: calc(100% - 16px); padding-block: 12px; gap: 8px; }
+    .touch .card-end .chapter-title { margin: 0; font-size: 26px; }
+    .touch .card-end .chapter-text { max-width: 78ch; font-size: 13.5px; line-height: 1.35; }
+    .touch .card-end .end-grid { padding: 8px 0; }
+    .touch .card-end .end-stats div { padding-bottom: 3px; }
+    .touch .card-end .card-actions { margin: 0; }
+    /* A phone on its side has room beside the warrior, narrow as it is. */
+    .touch .interlude-panel { --scroll-w: min(44vw, 80vh); top: 50%; right: calc(16px + var(--safe-r)); left: auto; gap: 7px; transform: translateY(-50%); }
+    .touch .interlude-champion { gap: 4px; }
+    .touch .interlude-champion .seg button { padding: 0.6em 0.7em; }
+    .touch .lesson-name { font-size: 20px; }
+    .touch .lesson-note { font-size: 12px; }
+    .touch .lesson-pips { margin-top: 7px; }
+    .touch .lesson-told:not(.last) { transform: translateY(70px); }
+}

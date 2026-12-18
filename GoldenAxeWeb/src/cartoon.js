@@ -39,6 +39,8 @@ export class Cartoon {
         v.disablePictureInPicture = v.disableRemotePlayback = true;
         v.preload = 'auto';
         v.src = `assets/film/${name}.mp4`;
+        // An Android app shows a play sign of its own in place of a film that has not begun, unless it is given a picture.
+        if (window.Capacitor) v.poster = `assets/film/${name}.webp`;
         root.prepend(v);
         v.addEventListener('error', () => { if (this.started) this.lost(); });
         // Nothing is drawn while nobody is looking; the film waits as well.

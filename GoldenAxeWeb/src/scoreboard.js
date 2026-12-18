@@ -63,7 +63,8 @@ export class Scoreboard {
         });
         this.el.nameInput.addEventListener('input', () => this.nameNote());
         // A live game without high scores says nothing of them; played locally, the table explains why it is empty.
-        if (!this.scores.on && !isLocal(window.location)) for (const b of [this.el.titleBtn, this.el.endBtn]) b.classList.add('hidden');
+        // (The Android app is a page of its own phone, but nobody's workshop.)
+        if (!this.scores.on && (window.Capacitor || !isLocal(window.location))) for (const b of [this.el.titleBtn, this.el.endBtn]) b.classList.add('hidden');
         this.refreshPlayer();
     }
 

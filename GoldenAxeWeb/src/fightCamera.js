@@ -12,7 +12,8 @@
  * What they are fighting over is kept in it too, but only while that puts nobody out of it and the hero can still move
  * about without it going with him.
  *
- * It is all worked out in metres of road from the shape of the window, so it holds in a window of any shape.
+ * It is all worked out in metres of road from the shape of the window, so it holds in a window of any shape. Where
+ * buttons lie over the right of it, the picture is what is left of the window beside them.
  */
 
 const EYE_Y = 4.6;            // where it stands...
@@ -65,6 +66,7 @@ export class FightCamera {
     constructor() {
         this.tan = 0.6;
         this.lift = 0;
+        this.cover = 0;                    // share of the window at its right that something lies over (see touch.js)
         this.forHim = { x: 0, v: 0 };
         this.forAll = { x: 0, v: 0 };
         this.reset();
@@ -90,6 +92,11 @@ export class FightCamera {
         return Math.max(1, depth * this.tan);
     }
 
+    /** How far from the middle of the picture one can see to the right: under what lies over the window as well. */
+    sight(pos) {
+        return (this.half(pos) * (1 + this.cover)) / (1 - this.cover);
+    }
+
     /** How far from the middle of the picture the hero may stand there, and still be all in it. */
     edge(pos) {
         const half = this.half(pos);
@@ -107,7 +114,7 @@ export class FightCamera {
      * @param {{min: number, max: number} | null} reach how far along the road he can go either way
      */
     update(dt, lens, hero, foes, hold, fight = false, lift = 0, prize = null, reach = null) {
-        this.tan = Math.tan((lens.fov * Math.PI) / 360) * lens.aspect;
+        this.tan = Math.tan((lens.fov * Math.PI) / 360) * lens.aspect * (1 - this.cover);
         this.lift = lift;
 
         // As far as he may go to either side with the picture standing still. It takes a moment to get going, so it

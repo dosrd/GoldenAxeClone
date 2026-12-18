@@ -37,7 +37,7 @@ const turnToward = (cur, want, k) => {
 
 // How many people come out of the gate at once. Those who run out of sight come round again
 // through the pens, so the stream does not end.
-const CROWD_BY_QUALITY = { low: 16, medium: 28, high: 44, ultra: 56 };
+const CROWD_BY_QUALITY = { mobile: 12, low: 16, medium: 28, high: 44, ultra: 56 };
 // A little difference in the cloth from one villager to the next of the same model.
 const CLOTH_TINTS = [0xffffff, 0xf3e7d8, 0xe9eef4, 0xf6ded0, 0xe7efe0, 0xfff4e2, 0xeadfd2];
 

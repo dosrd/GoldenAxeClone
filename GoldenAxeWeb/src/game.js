@@ -24,6 +24,9 @@ import { Finale } from './finale.js';
 import { Prologue } from './prologue.js';
 import { Scoreboard } from './scoreboard.js';
 import { formatTime, newId } from './highScores.js';
+import { TOUCH } from './platform.js';
+import { freeMemory, watchMemory } from './phoneMemory.js';
+import { TouchPad } from './touch.js';
 import {
     HEROES, ENEMY_ARCHETYPES, CAPTIVE_MODELS, STAGES, DIFFICULTIES, HERO_POWER_NAME,
     VALOR_MAX, ART_LEVELS, ART_UNIT_POWER, ART_REACH, ART_LOCKOUT, RUNNER_MODEL, MELEE_DAMAGE, stageCaptives, stageNeed, rescueTitle, RESCUE_NEED,
@@ -56,13 +59,17 @@ const HERO_GAP = Math.min(2.5, 8 / Math.max(1, HEROES.length - 1));
 const HERO_XS = HEROES.map((_, i) => (i - (HEROES.length - 1) / 2) * HERO_GAP);
 const ATTACK_STATES = ['ATTACK_1', 'ATTACK_2', 'ATTACK_3', 'SPIN', 'WHIRLWIND'];
 const MOVE_LOCKED = ['ATTACK_1', 'ATTACK_2', 'ATTACK_3', 'SPIN', 'WHIRLWIND', 'MAGIC', 'HIT', 'KNOCKDOWN', 'GET_UP', 'DEAD', 'DASH', 'KICK', 'KNEE', 'BACKHAND', 'DIVE', 'RECOVER', 'HELD'];
-const LIGHTS_BY_QUALITY = { low: 1, medium: 2, high: 3, ultra: 3 };
+const LIGHTS_BY_QUALITY = { mobile: 1, low: 1, medium: 2, high: 3, ultra: 3 };
 const AMBIENCE_BY_ENV = { ashes: 'fire', negev: 'wind', besor: 'stream', thornwood: 'forest', nightpass: 'rain', hollow: 'forest', camp: 'fire', palace: 'fire', stronghold: 'wind' };
 // Chapter order of saves written before chapters were stored by id.
 const LEGACY_STAGE_IDS = ['ashes', 'negev', 'besor', 'nightpass', 'camp', 'stronghold'];
 
 // Below this, whoever is falling is not coming back.
 const FALL_DEATH_Y = -7;
+
+// On a phone whose screen shows 120 pictures a second every other one is enough: it stays cooler, and the battery lasts.
+const LEAST_FRAME = TOUCH ? 10 : 0;     // ms
+if (TOUCH) watchMemory();
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -191,6 +198,7 @@ class Game {
 
         // Input
         this.keys = new Set();
+        this.stick = null;           // on a phone: which way the thumb points (see touch.js)
         this.isSprinting = false;
         this.lastArrowTap = { code: '', time: 0 };
         this.mouseDown = false;
@@ -214,6 +222,7 @@ class Game {
 
         this.bindUi();
         this.bindEvents();
+        this.touch = TOUCH ? new TouchPad(this) : null;
         this.onResize();
         this.boot();
     }
@@ -356,7 +365,12 @@ class Game {
             if (!await this.prologue.begin((r) => this.hud.setLoading(0.83 + r * 0.17, 'Waking the village'))) await this.enterTitle();
             this.hud.setLoading(1, '');
             this.hud.hideLoading();
-            this.renderer.setAnimationLoop(() => this.loop());
+            let last = -Infinity;
+            this.renderer.setAnimationLoop((now) => {
+                if (now - last < LEAST_FRAME) return;
+                last = now;
+                this.loop();
+            });
             // Preview a night vigil without playing up to it: ?vigil=4 shows the night before
             // Chapter IV. ?ending goes from the last chapter's title card straight to the breaking of the gate
             // and the credits. &hero=1..5 picks the champion. Nothing is saved, and both end at the title.
@@ -785,6 +799,7 @@ class Game {
             this.clearGameplay();
             this.selectGroup.visible = false;
             this.world.clear();
+            if (TOUCH) freeMemory();
             this.world.buildForStage(stage);
             this.lightPool.prune();
             this.hud.setChapterProgress(0.2);
@@ -1388,7 +1403,7 @@ class Game {
         this.sound.playSeize();
         this.addCameraShake(0.16, 0.12);
         this.voice.trigger(this.hero, 'hurt', {});
-        this.hintOnce('seized', 'A guard has hold of you. Press A quickly to break free.', 4);
+        this.hintOnce('seized', `A guard has hold of you. ${TOUCH ? 'Tap' : 'Press A'} quickly to break free.`, 4);
     }
 
     onHeroBrokeFree() {
@@ -2036,6 +2051,11 @@ class Game {
 
     onPointerDown(e) {
         this.sound.ensureContext();
+        // On a phone the stick and the buttons do the fighting: here a tap only turns the page.
+        if (this.touch && this.mode !== 'TITLE') {
+            if (this.mode === 'DIALOG' && !this.paused) this.advanceDialog();
+            return;
+        }
         this.updateMouseRay(e.clientX, e.clientY);
 
         if (this.mode === 'TITLE') {
@@ -2177,6 +2197,7 @@ class Game {
         if (this.keys.has('ArrowRight')) mx += 1;
         if (this.keys.has('ArrowUp')) mz -= 1;
         if (this.keys.has('ArrowDown')) mz += 1;
+        if (this.stick) ({ x: mx, z: mz } = this.stick);
 
         if (locked) {
             // The whirlwind can be steered through a crowd.
@@ -2517,7 +2538,7 @@ class Game {
             carried.splice(carried.indexOf('valor'), 1);
             carried.splice(carried.length - (Math.random() < 0.5 ? 1 : 2), 0, 'life_pill');
         }
-        r.spawn(this.camX + side * this.outOfSight(), z, -side, carried);
+        r.spawn(this.camX + side * this.outOfSight(side), z, -side, carried);
         this.sound.playUi(940);
         if (!this.runnerSeen) {
             this.runnerSeen = true;
@@ -3107,6 +3128,7 @@ class Game {
     // Frame
     // =====================================================================
     loop() {
+        if (this.touch) this.touch.update();
         const frameTime = this.clock.getDelta();
         let dt = Math.min(0.05, frameTime);
         if (this.paused) return;
@@ -3588,14 +3610,15 @@ class Game {
      * How far from the middle of the view somebody has to be to be out of sight, at the back of the lanes people
      * come in by, where the view is widest.
      */
-    outOfSight() {
-        return Math.max(10.6, this.view.half({ y: 0, z: -1.5 }) + 0.6);
+    outOfSight(side = 1) {
+        const back = { y: 0, z: -1.5 };
+        return Math.max(10.6, (side > 0 ? this.view.sight(back) : this.view.half(back)) + 0.6);
     }
 
     /** Where somebody comes in from, on one side: out of sight, and not on top of a hero who stands at that edge. */
     entryX(side) {
         const { x } = this.player.pos;
-        return this.camX + side * Math.max(this.outOfSight(), side * (x - this.camX) + ENTRY_ROOM);
+        return this.camX + side * Math.max(this.outOfSight(side), side * (x - this.camX) + ENTRY_ROOM);
     }
 
     /** Where everybody fighting the hero stands, hounds included: the view has to show them as well as him. */

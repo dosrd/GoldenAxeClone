@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { loadSurface } from './surfaceLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ATMOSPHERE, applyAtmosphereUniforms } from './render/pipeline.js';
 import { FIGHTER_LIGHT } from './render/lights.js';
@@ -1075,6 +1076,7 @@ export class StageWorld3D {
         this.statics = new Map();
         this.instances = new Map();
         this.foliageMeshes = [];
+        this.smallCasters = [];      // far or small scenery: its shadows are the first to go (see QUALITY_PRESETS)
         this.particleSystems = [];
         this.disposables = [];
         this.lightningBolts = [];
@@ -1103,7 +1105,6 @@ export class StageWorld3D {
     }
 
     async _preload(onProgress) {
-        const texLoader = new THREE.TextureLoader();
         const gltfLoader = new GLTFLoader();
         const total = TEX_IDS.length * 3 + MODEL_IDS.length;
         let done = 0;
@@ -1114,7 +1115,7 @@ export class StageWorld3D {
         const loadTex = async (id, kind, srgb) => {
             let t;
             try {
-                t = await withRetry(() => texLoader.loadAsync(`${ASSET_BASE}tex/${id}/${kind}.jpg`), 3);
+                t = await withRetry(() => loadSurface(`${ASSET_BASE}tex/${id}/${kind}`), 3);
             } catch (err) {
                 console.warn(`Environment texture missing: ${id}/${kind}`);
                 const data = new Uint8Array(kind === 'nor' ? [128, 128, 255, 255] : kind === 'arm' ? [255, 230, 0, 255] : [128, 120, 110, 255]);
@@ -1372,7 +1373,8 @@ export class StageWorld3D {
                 }
                 mesh.instanceMatrix.needsUpdate = true;
                 if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-                mesh.castShadow = list.cast;
+                mesh.castShadow = list.cast && (list.full || this.q.smallShadows !== false);
+                if (list.cast && !list.full) this.smallCasters.push(mesh);
                 mesh.receiveShadow = true;
                 mesh.matrixAutoUpdate = false;
                 mesh.computeBoundingSphere();
@@ -1531,13 +1533,14 @@ export class StageWorld3D {
     buildTerrain(x0, x1, tintFn = null) {
         const zs = [];
         let z = 17;
-        let step = 0.7;
+        const wide = this.q.ground || 1;
+        let step = 0.7 * wide;
         while (z > -165) {
             zs.push(z);
             if (z < -22) step *= 1.07;
             z -= step;
         }
-        const dx = 1.15;
+        const dx = 1.15 * wide;
         let xs = [];
         for (let c = 0, n = Math.ceil((x1 - x0) / dx) + 1; c < n; c++) xs.push(x0 + c * dx);
         // Pits have sheer sides: columns a finger apart at each lip keep them vertical, and one
@@ -4731,6 +4734,7 @@ export class StageWorld3D {
                 }
             }
         }
+        for (const mesh of this.smallCasters) mesh.castShadow = q.smallShadows !== false;
         this.applyFoliageDensity();
     }
 

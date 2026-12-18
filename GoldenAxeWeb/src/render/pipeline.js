@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TOUCH } from '../platform.js';
 import { FIGHTER_LIGHT } from './lights.js';
 
 /**
@@ -584,14 +585,17 @@ void main() {
 // ---------------------------------------------------------------------------
 // Quality presets
 // ---------------------------------------------------------------------------
+// `smallShadows`: whether far and small scenery casts a shadow. `shadowEvery`: shadows are drawn afresh in one frame out
+// of this many. `ground`: how much wider than usual the ground's mesh is.
 export const QUALITY_PRESETS = {
+    mobile: { label: 'Mobile', maxDpr: 1.5,  minScale: 0.65, msaa: 2, shadowSize: 1024, softShadows: false, ao: false, aoSamples: 0,  bloomMips: 4, dof: false, shafts: false, foliage: 0.3,  anisotropy: 2, smallShadows: false, shadowEvery: 2, ground: 1.4 },
     low:    { label: 'Low',    maxDpr: 1.0,  minScale: 0.75, msaa: 2, shadowSize: 1024, softShadows: true,  ao: false, aoSamples: 0,  bloomMips: 4, dof: false, shafts: false, foliage: 0.35, anisotropy: 4 },
     medium: { label: 'Medium', maxDpr: 1.25, minScale: 0.8,  msaa: 2, shadowSize: 2048, softShadows: true,  ao: true,  aoSamples: 8,  bloomMips: 5, dof: false, shafts: true,  foliage: 0.65, anisotropy: 4 },
     high:   { label: 'High',   maxDpr: 1.5,  minScale: 0.8,  msaa: 4, shadowSize: 2048, softShadows: true,  ao: true,  aoSamples: 12, bloomMips: 6, dof: true,  shafts: true,  foliage: 1.0,  anisotropy: 8 },
     ultra:  { label: 'Ultra',  maxDpr: 2.0,  minScale: 0.8,  msaa: 4, shadowSize: 4096, softShadows: true,  ao: true,  aoSamples: 16, bloomMips: 6, dof: true,  shafts: true,  foliage: 1.0,  anisotropy: 16 },
 };
 
-const SCALE_STEPS = [0.75, 0.8, 0.9, 1.0];
+const SCALE_STEPS = [0.65, 0.75, 0.8, 0.9, 1.0];
 const AUTO_TIERS = ['low', 'medium', 'high'];
 
 // Both attachments must accept the same sample count. Some GPUs only offer
@@ -670,6 +674,8 @@ export class RenderPipeline {
     }
 
     guessQuality() {
+        // A phone's chip is named like a computer's, and draws far less: it has a setting of its own.
+        if (TOUCH) return 'mobile';
         const gl = this.renderer.getContext();
         let rendererName = '';
         try {
@@ -980,6 +986,8 @@ export class RenderPipeline {
         r.info.reset();
 
         // 1. Scene
+        r.shadowMap.autoUpdate = !(q.shadowEvery > 1);
+        if (!r.shadowMap.autoUpdate && this.frame % q.shadowEvery === 0) r.shadowMap.needsUpdate = true;
         r.setRenderTarget(t.scene);
         r.render(scene, camera);
 
@@ -1147,6 +1155,7 @@ export class RenderPipeline {
             if (this.targets) {
                 const shown = r.getRenderTarget();
                 r.setRenderTarget(this.targets.scene);
+                r.shadowMap.needsUpdate = true;
                 try {
                     r.render(scene, camera);
                 } finally {

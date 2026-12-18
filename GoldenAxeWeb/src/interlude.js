@@ -3,6 +3,7 @@ import { VirtualLight } from './render/lights.js';
 import { STAGES, HEROES } from './stages.js';
 import { scriptureFor } from './scriptures.js';
 import { VigilWarrior, RISE } from './vigilWarrior.js';
+import { TOUCH } from './platform.js';
 
 /**
  * The night vigil between chapters.
@@ -463,7 +464,7 @@ export class Interlude {
         const cam = g.camera;
         const { kneel, fire } = this.anchors;
         // With room to spare the scroll opens beside the warrior; on a narrow screen it opens above.
-        const wide = cam.aspect > 1.25 && window.innerWidth > 820;
+        const wide = cam.aspect > 1.25 && (window.innerWidth > 820 || (TOUCH && window.innerHeight <= 520));   // as in style.css
         const tanHalf = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
         const t = this.night;
         const push = 1 - Math.exp(-t / 16);                              // a slow move in that never quite stops
