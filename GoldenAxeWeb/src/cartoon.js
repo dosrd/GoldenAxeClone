@@ -149,7 +149,7 @@ export function drawnShots(P) {
             run: (t) => {
                 P.hoofbeat(t, 0.6);
                 if (P.once('neigh', 0)) sound(0.3).playHorse();
-                if (P.once('fall', 2.85)) P.tumble(0.5, 0.7);
+                if (P.once('fall', 2.4)) P.tumble(-0.4, 0.7);                 // the rider's horse goes through the jars at the well
             },
         },
         {
